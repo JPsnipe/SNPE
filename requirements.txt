@@ -1,0 +1,15 @@
+# Snipe Sail Studio - Core Dependencies
+
+# Core
+numpy>=1.24.0
+scipy>=1.10.0
+
+# CAD/Geometry
+cadquery>=2.4.0
+# OCP>=7.7.0  # OpenCASCADE Python bindings (installed as cadquery dependency)
+
+# Utilities
+pydantic>=2.5.0  # Data validation
+
+# Note: Desktop app dependencies are in desktop/backend/requirements.txt
+# and desktop/frontend/package.json

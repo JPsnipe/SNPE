@@ -1,0 +1,16 @@
+{
+    "name": "Racing Jib - Medium Conditions",
+    "description": "Standard jib optimized for 10-15 knots",
+    "sail_type": "jib",
+    "parameters": {
+        "luff_length": 4100,
+        "foot_length": 1800,
+        "leech_length": 3950,
+        "camber_foot": 0.12,
+        "camber_head": 0.08,
+        "draft_position": 0.35,
+        "max_twist": 8,
+        "leech_hollow": 0.02
+    },
+    "notes": "Forward draft for pointing. Fuller than mainsail to accelerate flow into main."
+}

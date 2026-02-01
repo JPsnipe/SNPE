@@ -1,0 +1,20 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.env
+venv/
+.venv/
+.gemini/
+.agent/
+brain/
+artifacts/
+
+# Node
+node_modules/
+dist/
+.DS_Store
+Thumbs.db
+nul

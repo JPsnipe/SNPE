@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pytest tests/test_geometry.py -v --tb=short)",
+      "Bash(python -m pytest:*)",
+      "Bash(python -c:*)",
+      "Bash(streamlit run:*)",
+      "Bash(timeout:*)",
+      "Bash(ping:*)",
+      "Bash(taskkill:*)",
+      "Bash(pip install:*)",
+      "Bash(python:*)",
+      "Bash(npm install)",
+      "Bash(start http://localhost:5173)",
+      "Bash(npx tsc:*)",
+      "Bash(pytest:*)",
+      "Bash(netstat:*)"
+    ]
+  }
+}
