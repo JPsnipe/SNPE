@@ -40,7 +40,8 @@
       "WebFetch(domain:phrfsocal.org)",
       "WebFetch(domain:www.raceyachts.org)",
       "WebFetch(domain:ircrating.org)",
-      "WebFetch(domain:www.linkedin.com)"
+      "WebFetch(domain:www.linkedin.com)",
+      "Bash(npx tsc --noEmit)"
     ]
   }
 }

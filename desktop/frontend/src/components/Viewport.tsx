@@ -197,21 +197,22 @@ interface SailMeshProps {
   isJib?: boolean;
   // For jib: rotation axis is forestay direction, not vertical
   rotationAxis?: [number, number, number]; // Unit vector in boat coords [X, Y, Z]
+  // Flag passed from response:
+  isGlobalCoordinates?: boolean;
 }
 
 /**
  * SailMesh - Renders a sail surface in 3D
  *
- * COORDINATE SYSTEMS:
- * - Boat coords: X=fore/aft (+aft), Y=transverse, Z=height (+up)
- * - Three.js:    X=fore/aft (+aft), Y=height (+up), Z=transverse
+ * UNIFIED COORDINATE SYSTEM:
+ * - Reads `isGlobalCoordinates` prop to determine input space.
+ * - If Global: Subtracts Tack position to pivot locally, then adds it back via Group position.
+ * - If Local: Assumes pivot is at origin, simply rotated and placed at Tack position.
  *
- * Backend ALWAYS returns sails already positioned in boat global coordinates.
- *
- * ROTATION AXIS:
- * - Mainsail: rotates around mast (approximately vertical Y-axis in Three.js)
- * - Jib: MUST rotate around forestay axis (angled, from bow to hound)
- *   The forestay_unit vector is provided by the backend for correct jib rotation.
+ * This ensures:
+ * 1. Global meshes (Rig Mode) are rendered at their exact backend coordinates.
+ * 2. Local meshes (Single Mode) are positioned correctly at the mast.
+ * 3. Client-side rotation works in both cases (rotating around the Tack/Pivot).
  */
 function SailMesh({
   meshData,
@@ -222,19 +223,47 @@ function SailMesh({
   tackPosition = [0, 0, 0],
   isJib = false,
   rotationAxis,
+  isGlobalCoordinates = false,
 }: SailMeshProps) {
   const geometry = useMemo(() => {
     const geo = new THREE.BufferGeometry();
     const transformedVertices: number[] = [];
+    const isGlobal = isGlobalCoordinates === true;
 
-    // Pivot handling: Subtract tack position to bring pivot to local origin [0,0,0]
-    // Rotate there, then move back in the JSX component
+    // SCIRA-Compliant Pivot Handling:
+    // We want the Group (Three.js Object) to be located at `tackPosition`.
+    // We want the Vertices inside to be relative to that pivot (Local).
+    //
+    // Case A: Global Input (Rig Mode)
+    //   Input is at Real World Pos (e.g. 1000).
+    //   We subtract Tack (1000) -> 0.
+    //   Group adds Tack (1000) -> 1000.
+    //   Net result: 1000 (Correct). Rotation happens around Tack.
+    //
+    // Case B: Local Input (Single Mode)
+    //   Input is at Origin (0).
+    //   We subtract 0 -> 0.
+    //   Group adds Tack (1000) -> 1000.
+    //   Net result: 1000 (Placed at Mast). Rotation happens around Tack.
+
+    const tx = tackPosition[0] * SCALE;
+    const ty = tackPosition[2] * SCALE; // Z in backend is Y in Three.js
+    const tz = tackPosition[1] * SCALE; // Y in backend is Z in Three.js
+
     for (const vertex of meshData.vertices) {
-      transformedVertices.push(
-        (vertex[0] - tackPosition[0]) * SCALE, // X pivot-centered
-        (vertex[2] - tackPosition[2]) * SCALE, // Y(up) pivot-centered
-        (vertex[1] - tackPosition[1]) * SCALE  // Z pivot-centered
-      );
+      // Convert vertex to Three.js coords first
+      let vx = vertex[0] * SCALE;
+      let vy = vertex[2] * SCALE;
+      let vz = vertex[1] * SCALE;
+
+      if (isGlobal) {
+        // Pivot around tack position
+        vx -= tx;
+        vy -= ty;
+        vz -= tz;
+      }
+
+      transformedVertices.push(vx, vy, vz);
     }
 
     const positions = new Float32Array(transformedVertices);
@@ -252,6 +281,7 @@ function SailMesh({
     geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(vertexColors, 3));
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    // No need to computeVertexNormals if backend provides them, but safe to keep
     geo.computeVertexNormals();
 
     return geo;
@@ -262,38 +292,39 @@ function SailMesh({
     return new THREE.WireframeGeometry(geometry);
   }, [geometry, showWireframe]);
 
-  // Compute rotation quaternion around the correct axis
+  // Compute rotation quaternion
   const rotationQuaternion = useMemo(() => {
     const angle = THREE.MathUtils.degToRad(sheetAngle);
     const quat = new THREE.Quaternion();
 
     if (isJib) {
-      // JIB: Rotate around forestay axis (angled)
-      // Use provided marker or calculate from SCIRA defaults
+      // JIB: Rotate around forestay axis
       let axis = rotationAxis;
       if (!axis) {
-        // Default forestay axis (no rake): from (-1850, 0, 450) to (0, 0, 4500)
-        // Vector = [1850, 0, 4050]
-        axis = [1850, 0, 4050];
+        axis = [1850, 0, 4050]; // Default
       }
-
-      // Convert boat coords to Three.js: X->X, Y->Z, Z->Y
       const axisThree = new THREE.Vector3(
-        axis[0],  // X stays X (fore/aft)
-        axis[2],  // Z becomes Y (height)
-        axis[1]   // Y becomes Z (transverse)
+        axis[0], axis[2], axis[1]
+      ).normalize();
+      quat.setFromAxisAngle(axisThree, angle);
+    } else {
+      // MAINSAIL: Rotate around mast axis (handles rake)
+      // Use provided axis or default to vertical
+      let axis = rotationAxis;
+      if (!axis) {
+        axis = [0, 0, 1]; // Default vertical (Z in boats, Y in ThreeJS map below)
+      }
+      // Map boat coords to ThreeJS: X->X, Y->Z, Z->Y
+      const axisThree = new THREE.Vector3(
+        axis[0], axis[2], axis[1]
       ).normalize();
 
       quat.setFromAxisAngle(axisThree, angle);
-    } else {
-      // MAINSAIL: Rotate around vertical (mast) axis
-      // In Three.js, Y is up, so rotate around Y
-      quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
     }
     return quat;
   }, [sheetAngle, isJib, rotationAxis]);
 
-  // Position is Three.js: X, Y(up), Z
+  // Group Position is ALWAYS tackPosition
   const threePos: [number, number, number] = [
     tackPosition[0] * SCALE,
     tackPosition[2] * SCALE,
@@ -840,17 +871,34 @@ function Scene() {
       {showBlackBands && <BlackBands />}
       <AnchorMarkers />
 
-      {mainsailMesh && showMainsail && (
-        <SailMesh
-          meshData={mainsailMesh.mesh}
-          defaultColor={0xe8e4d9}
-          sheetAngle={mainsailSheetAngle}
-          colorMode={colorMode}
-          showWireframe={showWireframe}
-          tackPosition={rigMarkers ? (rigMarkers.mainsail_tack as [number, number, number]) : [0, 0, 1000]}
-          isJib={false}
-        />
-      )}
+      {/* Calculate Mainsail Rotation Axis (Mast Vector) */}
+      {(() => {
+        let mainAxis: [number, number, number] = [0, 0, 1]; // Default vertical Z (boat)
+        if (rigMarkers) {
+          const head = rigMarkers.mainsail_head;
+          const tack = rigMarkers.mainsail_tack;
+          // Vector from Tack to Head
+          mainAxis = [
+            head[0] - tack[0],
+            head[1] - tack[1],
+            head[2] - tack[2]
+          ];
+        }
+
+        return mainsailMesh && showMainsail && (
+          <SailMesh
+            meshData={mainsailMesh.mesh}
+            defaultColor={0xe8e4d9}
+            sheetAngle={mainsailSheetAngle}
+            colorMode={colorMode}
+            showWireframe={showWireframe}
+            tackPosition={rigMarkers ? (rigMarkers.mainsail_tack as [number, number, number]) : [0, 0, 1000]}
+            isJib={false}
+            isGlobalCoordinates={mainsailMesh.is_global_coords}
+            rotationAxis={mainAxis}
+          />
+        );
+      })()}
 
       {jibMesh && showJib && (
         <SailMesh
@@ -862,6 +910,7 @@ function Scene() {
           tackPosition={rigMarkers ? (rigMarkers.jib_tack as [number, number, number]) : [-1850, 0, 450]}
           isJib={true}
           rotationAxis={rigMarkers?.forestay_unit}
+          isGlobalCoordinates={jibMesh.is_global_coords}
         />
       )}
 

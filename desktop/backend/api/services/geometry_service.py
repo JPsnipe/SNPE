@@ -451,6 +451,7 @@ def generate_mainsail(
         leech_curve=leech_curve,
         sections_count=num_sections,
         girths=girths,
+        is_global_coords=True,
     )
 
 
@@ -500,6 +501,7 @@ def generate_jib(
             "JGU": sail.get_girth_at_height(0.75),
             "JGM": sail.get_girth_at_height(0.50),
         },
+        is_global_coords=True,
     )
 
 
@@ -564,6 +566,7 @@ def generate_rig(
             "MGM": mainsail.get_girth_at_height(0.50),
             "MGL": mainsail.get_girth_at_height(0.25),
         },
+        is_global_coords=True,
     )
 
     jib_response = SailMeshResponse(
@@ -577,6 +580,7 @@ def generate_rig(
             "JGU": jib.get_girth_at_height(0.75),
             "JGM": jib.get_girth_at_height(0.50),
         },
+        is_global_coords=True,
     )
 
     # Get marker positions (single source of truth for anchor points)

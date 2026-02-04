@@ -2,6 +2,40 @@
 
 export type TwistDistribution = 'linear' | 'helical' | 'quadratic';
 
+// Thermal zone types for SmartSliders 2.0
+export type ThermalZone = 'safe' | 'risk' | 'illegal';
+
+export interface ShadowViolation {
+  paramName: string;
+  value: number;
+  maxAllowed: number;
+  overBy: number;
+  reason: string;
+}
+
+export interface ShadowValidationResult {
+  isLegal: boolean;
+  violations: ShadowViolation[];
+  warnings: ShadowViolation[];
+  timestamp: number;
+}
+
+// SCIRA limits for client-side shadow validation (must match scira_rules.py)
+export const SCIRA_SHADOW_LIMITS = {
+  // Mainsail
+  MAIN_LUFF_MAX: 5112,
+  MAIN_FOOT_MAX: 2559,
+  MAIN_LEECH_MAX: 5900,
+  // Jib
+  JIB_LUFF_MAX: 4115,
+  JIB_FOOT_MAX: 1829,
+  JIB_LEECH_MAX: 3962,
+  // Tolerance for warnings (5mm before limit)
+  MEASUREMENT_TOLERANCE: 5,
+  // Roach warning threshold (may exceed girth limits)
+  ROACH_WARNING_THRESHOLD: 0.12,
+} as const;
+
 export interface MainsailParameters {
   luff_length: number;
   foot_length: number;
@@ -72,6 +106,7 @@ export interface SailMeshResponse {
   leech_curve: number[][];
   sections_count: number;
   girths: Record<string, number>;
+  is_global_coords?: boolean; // New Flag
 }
 
 export interface RigMarkers {

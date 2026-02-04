@@ -113,3 +113,31 @@ JSON presets in `examples/` directory define sail parameters for different condi
 - `light_air_main.json` - light air optimization
 - `heavy_air_main.json` - heavy air/depowered
 - `racing_jib.json` - standard racing jib
+
+## Recurring Errors & Anti-Patterns (CRITICAL - READ THIS)
+
+### 1. Coordinate System "Double Transformation"
+- **The Solution (Implemented Feb 2026)**: Unified Coordinate Logic.
+    - Backend sends `is_global_coords=True` for properly positioned geometry.
+    - Frontend (`SailMesh`) handles pivoting automatically:
+        - If Global: Subtract Tack to center → Rotate → Add Tack.
+        - If Local: Rotate → Add Tack.
+    - **Rule**: Always pass `isGlobalCoordinates` from the backend response. Do not guess.
+
+### 2. Jib & Main Rotation Instability
+- **The Issue**: Rotation around wrong axes (e.g., Main around Vertical vs. Raked Mast).
+- **The Fix**:
+    - **Mainsail**: Rotate around `Head - Tack` vector (Handles Rake).
+    - **Jib**: Rotate around `Forestay` vector.
+    - **Rule**: Never assume vertical rotation (0,1,0). Always use anchor points to derive the rotation axis.
+
+### 3. Export vs. Visualization Mismatches
+- **The Solution**: Both now use the exact same Backend math (Global coords) and the exact same Axis Logic for rotation.
+- **Rule**: If you change `snipe_geometry.py` rotation logic, you MUST update `Viewport.tsx` axis calculation.
+
+### 4. SCIRA Precision & Compliance
+- **The Issue**: Treating rules as "guidelines" or allowing "close enough" (e.g., 5mm over).
+- **The Fix**:
+    - Limits are hard ceilings (e.g., Leech cannot be 3962.01mm).
+    - Tolerances (±5mm) are for *user feedback warnings* only. The generator should aim for exact targets or strictly under maximums.
+    - **Single Source of Truth**: `scira_rules.py` is the absolute authority. Do not hardcode dimensions in other files.

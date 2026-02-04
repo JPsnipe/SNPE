@@ -9,7 +9,10 @@ import type {
   SCIRAConstants,
   ColorMode,
   RigMarkers,
+  ShadowValidationResult,
+  ShadowViolation,
 } from '../types';
+import { SCIRA_SHADOW_LIMITS } from '../types';
 
 interface SailState {
   // Parameters
@@ -27,6 +30,9 @@ interface SailState {
   mainsailValidation: ValidationReport | null;
   jibValidation: ValidationReport | null;
   sciraConstants: SCIRAConstants | null;
+
+  // Shadow validation (instant client-side)
+  shadowValidation: ShadowValidationResult | null;
 
   // UI State
   selectedSail: 'mainsail' | 'jib' | 'rig';
@@ -71,6 +77,9 @@ interface SailState {
     twist_distribution: TwistDistribution;
   }) => void;
   reset: () => void;
+
+  // Shadow validation (instant client-side)
+  validateLocally: () => ShadowValidationResult;
 }
 
 const defaultMainsail: MainsailParameters = {
@@ -133,6 +142,7 @@ export const useSailStore = create<SailState>((set) => ({
   mainsailValidation: null,
   jibValidation: null,
   sciraConstants: null,
+  shadowValidation: null,
   selectedSail: 'mainsail',
   isLoading: false,
   isConnected: false,
@@ -213,5 +223,75 @@ export const useSailStore = create<SailState>((set) => ({
       rigMarkers: null,
       mainsailValidation: null,
       jibValidation: null,
+      shadowValidation: null,
     }),
+
+  // Shadow Mode Validation - instant client-side validation without server round-trip
+  validateLocally: () => {
+    const state = useSailStore.getState();
+    const { mainsail, jib } = state;
+    const violations: ShadowViolation[] = [];
+    const warnings: ShadowViolation[] = [];
+    const tolerance = SCIRA_SHADOW_LIMITS.MEASUREMENT_TOLERANCE;
+
+    // Helper to check a dimension
+    const checkDimension = (
+      paramName: string,
+      value: number,
+      maxAllowed: number,
+      sailType: 'mainsail' | 'jib'
+    ) => {
+      const overBy = value - maxAllowed;
+      if (overBy > 0) {
+        violations.push({
+          paramName,
+          value,
+          maxAllowed,
+          overBy,
+          reason: `${sailType === 'mainsail' ? 'Mainsail' : 'Jib'} ${paramName} exceeds SCIRA limit by ${overBy.toFixed(0)}mm`,
+        });
+      } else if (overBy > -tolerance) {
+        warnings.push({
+          paramName,
+          value,
+          maxAllowed,
+          overBy,
+          reason: `${sailType === 'mainsail' ? 'Mainsail' : 'Jib'} ${paramName} within ${Math.abs(overBy).toFixed(0)}mm of SCIRA limit`,
+        });
+      }
+    };
+
+    // Mainsail dimension checks
+    checkDimension('luff_length', mainsail.luff_length, SCIRA_SHADOW_LIMITS.MAIN_LUFF_MAX, 'mainsail');
+    checkDimension('foot_length', mainsail.foot_length, SCIRA_SHADOW_LIMITS.MAIN_FOOT_MAX, 'mainsail');
+    checkDimension('leech_length', mainsail.leech_length, SCIRA_SHADOW_LIMITS.MAIN_LEECH_MAX, 'mainsail');
+
+    // Jib dimension checks
+    checkDimension('luff_length', jib.luff_length, SCIRA_SHADOW_LIMITS.JIB_LUFF_MAX, 'jib');
+    checkDimension('foot_length', jib.foot_length, SCIRA_SHADOW_LIMITS.JIB_FOOT_MAX, 'jib');
+    checkDimension('leech_length', jib.leech_length, SCIRA_SHADOW_LIMITS.JIB_LEECH_MAX, 'jib');
+
+    // Roach warning (may exceed girth limits - server validates actual girths)
+    if (mainsail.roach > SCIRA_SHADOW_LIMITS.ROACH_WARNING_THRESHOLD) {
+      warnings.push({
+        paramName: 'roach',
+        value: mainsail.roach,
+        maxAllowed: SCIRA_SHADOW_LIMITS.ROACH_WARNING_THRESHOLD,
+        overBy: mainsail.roach - SCIRA_SHADOW_LIMITS.ROACH_WARNING_THRESHOLD,
+        reason: `High roach (${(mainsail.roach * 100).toFixed(0)}%) may exceed girth limits - check server validation`,
+      });
+    }
+
+    const result: ShadowValidationResult = {
+      isLegal: violations.length === 0,
+      violations,
+      warnings,
+      timestamp: Date.now(),
+    };
+
+    // Update state with shadow validation result
+    set({ shadowValidation: result });
+
+    return result;
+  },
 }));

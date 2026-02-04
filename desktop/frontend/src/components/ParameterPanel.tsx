@@ -1,6 +1,61 @@
 import { useSailStore } from '../stores/sailStore';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
+import type { ThermalZone } from '../types';
+import { SCIRA_SHADOW_LIMITS } from '../types';
+
+// ========================================
+// SmartSliders 2.0 - Thermal Zone System
+// ========================================
+
+/**
+ * Calculate thermal zone based on value vs SCIRA limit
+ * @param value Current parameter value
+ * @param maxAllowed SCIRA maximum allowed value
+ * @returns ThermalZone: 'safe' (0-95%), 'risk' (95-100%), 'illegal' (>100%)
+ */
+function calculateThermalZone(value: number, maxAllowed?: number): ThermalZone {
+  if (maxAllowed === undefined) return 'safe';
+  const percentage = (value / maxAllowed) * 100;
+  if (percentage > 100) return 'illegal';
+  if (percentage >= 95) return 'risk';
+  return 'safe';
+}
+
+/**
+ * Get CSS gradient for slider track based on thermal zone
+ */
+function getThermalGradient(zone: ThermalZone, percentage: number, fillPct: number): string {
+  switch (zone) {
+    case 'illegal':
+      // Red gradient with animated stripes (CSS class handles animation)
+      return `linear-gradient(to right, #dc2626 ${fillPct}%, #334155 ${fillPct}%)`;
+    case 'risk':
+      // Yellow-to-orange warning gradient
+      return `linear-gradient(to right, #eab308 0%, #f97316 ${fillPct}%, #334155 ${fillPct}%)`;
+    case 'safe':
+    default:
+      // Green gradient that transitions to yellow near limit
+      if (percentage >= 85) {
+        return `linear-gradient(to right, #22c55e 0%, #84cc16 ${fillPct * 0.8}%, #eab308 ${fillPct}%, #334155 ${fillPct}%)`;
+      }
+      return `linear-gradient(to right, #22c55e ${fillPct}%, #334155 ${fillPct}%)`;
+  }
+}
+
+/**
+ * Get violation reason message for tooltips
+ */
+function getViolationReason(_paramName: string, value: number, maxAllowed: number): string {
+  const overBy = value - maxAllowed;
+  if (overBy > 0) {
+    return `ILLEGAL: Exceeds SCIRA limit by ${overBy.toFixed(0)}mm`;
+  }
+  if (overBy > -5) {
+    return `WARNING: Within ${Math.abs(overBy).toFixed(0)}mm of SCIRA limit`;
+  }
+  return '';
+}
 
 interface SliderProps {
   label: string;
@@ -14,22 +69,66 @@ interface SliderProps {
 }
 
 function Slider({ label, value, min, max, step, unit = '', maxAllowed, onChange }: SliderProps) {
-  const isOverLimit = maxAllowed !== undefined && value > maxAllowed;
-  const isNearLimit = maxAllowed !== undefined && value > maxAllowed - 5;
+  const [showTooltip, setShowTooltip] = useState(false);
+
+  // Calculate thermal zone
+  const thermalZone = useMemo(() => calculateThermalZone(value, maxAllowed), [value, maxAllowed]);
+
+  // Calculate fill percentage and SCIRA percentage
+  const fillPct = ((value - min) / (max - min)) * 100;
+  const sciraPct = maxAllowed ? (value / maxAllowed) * 100 : 0;
+
+  // Get gradient based on thermal zone
+  const gradient = useMemo(
+    () => getThermalGradient(thermalZone, sciraPct, fillPct),
+    [thermalZone, sciraPct, fillPct]
+  );
+
+  // Get violation reason for tooltip
+  const violationReason = maxAllowed ? getViolationReason(label, value, maxAllowed) : '';
+
+  // Thermal zone CSS classes
+  const thermalClasses = {
+    safe: '',
+    risk: 'thermal-risk',
+    illegal: 'thermal-illegal',
+  };
+
+  // Text color based on zone
+  const textColorClass = {
+    safe: 'text-slate-300',
+    risk: 'text-yellow-400',
+    illegal: 'text-red-400 font-semibold',
+  };
 
   return (
-    <div className="mb-3">
+    <div className="mb-3 relative">
       <div className="flex justify-between items-center mb-1">
         <label className="text-xs text-slate-400">{label}</label>
         <div className="flex items-center gap-2">
-          <span className={`text-xs font-mono ${isOverLimit ? 'text-red-400' : isNearLimit ? 'text-yellow-400' : 'text-slate-300'}`}>
+          <span className={`text-xs font-mono ${textColorClass[thermalZone]}`}>
             {value.toFixed(step < 1 ? 2 : 0)}{unit}
           </span>
           {maxAllowed && (
-            <span className="text-xs text-slate-500">/ {maxAllowed}{unit}</span>
+            <span className={`text-xs ${thermalZone === 'illegal' ? 'text-red-500' : 'text-slate-500'}`}>
+              / {maxAllowed}{unit}
+            </span>
+          )}
+          {thermalZone === 'illegal' && (
+            <span className="text-[10px] text-red-400 violation-badge">ILLEGAL</span>
           )}
         </div>
       </div>
+
+      {/* Thermal tooltip */}
+      {violationReason && showTooltip && (
+        <div className={`thermal-tooltip thermal-tooltip-visible ${
+          thermalZone === 'illegal' ? 'thermal-tooltip-illegal' : 'thermal-tooltip-risk'
+        }`}>
+          {violationReason}
+        </div>
+      )}
+
       <input
         type="range"
         min={min}
@@ -37,24 +136,71 @@ function Slider({ label, value, min, max, step, unit = '', maxAllowed, onChange 
         step={step}
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        className={`w-full h-1 rounded-lg appearance-none cursor-pointer ${isOverLimit ? 'bg-red-900' : 'bg-slate-700'
-          }`}
+        onMouseEnter={() => setShowTooltip(true)}
+        onMouseLeave={() => setShowTooltip(false)}
+        className={`w-full h-1.5 rounded-lg appearance-none cursor-pointer transition-all ${thermalClasses[thermalZone]}`}
         style={{
-          background: isOverLimit
-            ? 'linear-gradient(to right, #ef4444, #dc2626)'
-            : `linear-gradient(to right, #3b82f6 ${((value - min) / (max - min)) * 100}%, #334155 ${((value - min) / (max - min)) * 100}%)`,
+          background: thermalZone === 'illegal' ? undefined : gradient,
         }}
       />
+
+      {/* SCIRA limit marker (visual indicator at 100%) */}
+      {maxAllowed && max >= maxAllowed && (
+        <div
+          className="absolute h-3 w-0.5 bg-red-600 opacity-60 pointer-events-none"
+          style={{
+            bottom: '0',
+            left: `${((maxAllowed - min) / (max - min)) * 100}%`,
+            transform: 'translateX(-50%)',
+          }}
+          title={`SCIRA Limit: ${maxAllowed}${unit}`}
+        />
+      )}
     </div>
   );
 }
 
 function NumericInput({ label, value, min, max, step, unit = '', maxAllowed, onChange }: SliderProps) {
-  const isOverLimit = maxAllowed !== undefined && value > maxAllowed;
+  const [showTooltip, setShowTooltip] = useState(false);
+  const thermalZone = useMemo(() => calculateThermalZone(value, maxAllowed), [value, maxAllowed]);
+  const violationReason = maxAllowed ? getViolationReason(label, value, maxAllowed) : '';
+
+  // Input styling based on thermal zone
+  const inputClasses = {
+    safe: 'bg-slate-800 border-slate-700 text-slate-200',
+    risk: 'bg-yellow-900/30 border-yellow-600 text-yellow-300 thermal-risk',
+    illegal: 'bg-red-900/30 border-red-600 text-red-300',
+  };
 
   return (
-    <div className="flex items-center justify-between py-2 border-b border-slate-800">
-      <label className="text-xs text-slate-400">{label}</label>
+    <div
+      className="flex items-center justify-between py-2 border-b border-slate-800 relative"
+      onMouseEnter={() => setShowTooltip(true)}
+      onMouseLeave={() => setShowTooltip(false)}
+    >
+      <label className="text-xs text-slate-400 flex items-center gap-2">
+        {label}
+        {thermalZone === 'illegal' && (
+          <span className="text-[9px] px-1 py-0.5 bg-red-900 text-red-300 rounded violation-badge">
+            ILLEGAL
+          </span>
+        )}
+        {thermalZone === 'risk' && (
+          <span className="text-[9px] px-1 py-0.5 bg-yellow-900 text-yellow-300 rounded">
+            NEAR LIMIT
+          </span>
+        )}
+      </label>
+
+      {/* Thermal tooltip */}
+      {violationReason && showTooltip && (
+        <div className={`thermal-tooltip thermal-tooltip-visible ${
+          thermalZone === 'illegal' ? 'thermal-tooltip-illegal' : 'thermal-tooltip-risk'
+        }`} style={{ left: '75%' }}>
+          {violationReason}
+        </div>
+      )}
+
       <div className="flex items-center gap-1">
         <input
           type="number"
@@ -63,10 +209,7 @@ function NumericInput({ label, value, min, max, step, unit = '', maxAllowed, onC
           step={step}
           value={value}
           onChange={(e) => onChange(parseFloat(e.target.value) || min)}
-          className={`w-20 px-2 py-1 text-xs text-right font-mono rounded border ${isOverLimit
-            ? 'bg-red-900/30 border-red-700 text-red-300'
-            : 'bg-slate-800 border-slate-700 text-slate-200'
-            }`}
+          className={`w-20 px-2 py-1 text-xs text-right font-mono rounded border transition-all ${inputClasses[thermalZone]}`}
         />
         <span className="text-xs text-slate-500 w-8">{unit}</span>
       </div>
@@ -75,12 +218,29 @@ function NumericInput({ label, value, min, max, step, unit = '', maxAllowed, onC
 }
 
 export function ParameterPanel() {
-  const { mainsail, jib, rig, selectedSail, twistDistribution, sciraConstants, mainsailMesh, jibMesh, setMainsail, setJib, setSelectedSail, setTwistDistribution } = useSailStore();
+  const {
+    mainsail, jib, rig, selectedSail, twistDistribution, sciraConstants,
+    mainsailMesh, jibMesh,
+    setMainsail, setJib, setSelectedSail, setTwistDistribution, validateLocally
+  } = useSailStore();
   const { updateMainsail, updateJib } = useWebSocket();
   const [isExporting, setIsExporting] = useState<'mainsail' | 'jib' | 'both' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const API_BASE = 'http://localhost:8765/api';
+
+  // Shadow validation on parameter change (instant, before server round-trip)
+  const handleMainsailChange = useCallback((params: Partial<typeof mainsail>) => {
+    setMainsail(params);
+    // Immediate shadow validation
+    validateLocally();
+  }, [setMainsail, validateLocally]);
+
+  const handleJibChange = useCallback((params: Partial<typeof jib>) => {
+    setJib(params);
+    // Immediate shadow validation
+    validateLocally();
+  }, [setJib, validateLocally]);
 
   const exportSailSTEP = async (sailType: 'mainsail' | 'jib') => {
     const mesh = sailType === 'mainsail' ? mainsailMesh : jibMesh;
@@ -211,8 +371,8 @@ export function ParameterPanel() {
                 max={5112}
                 step={1}
                 unit="mm"
-                maxAllowed={sciraConstants?.MAIN_LUFF_MAX}
-                onChange={(v) => setMainsail({ luff_length: v })}
+                maxAllowed={sciraConstants?.MAIN_LUFF_MAX ?? SCIRA_SHADOW_LIMITS.MAIN_LUFF_MAX}
+                onChange={(v) => handleMainsailChange({ luff_length: v })}
               />
               {/* Vertical offset (Holgura) control */}
               <div className="mt-3 p-2 bg-amber-900/20 border border-amber-800/40 rounded">
@@ -224,7 +384,7 @@ export function ParameterPanel() {
                   step={10}
                   unit="mm"
                   maxAllowed={sciraConstants ? sciraConstants.MAST_BAND_GAP_MAX - mainsail.luff_length : undefined}
-                  onChange={(v) => setMainsail({ mast_vertical_offset: v })}
+                  onChange={(v) => handleMainsailChange({ mast_vertical_offset: v })}
                 />
                 <div className="text-[10px] text-amber-400/80 mt-1">
                   Distancia del tack sobre la banda inferior
@@ -237,8 +397,8 @@ export function ParameterPanel() {
                 max={2559}
                 step={1}
                 unit="mm"
-                maxAllowed={sciraConstants?.MAIN_FOOT_MAX}
-                onChange={(v) => setMainsail({ foot_length: v })}
+                maxAllowed={sciraConstants?.MAIN_FOOT_MAX ?? SCIRA_SHADOW_LIMITS.MAIN_FOOT_MAX}
+                onChange={(v) => handleMainsailChange({ foot_length: v })}
               />
               <NumericInput
                 label="Leech Length"
@@ -247,8 +407,8 @@ export function ParameterPanel() {
                 max={5900}
                 step={1}
                 unit="mm"
-                maxAllowed={sciraConstants?.MAIN_LEECH_MAX}
-                onChange={(v) => setMainsail({ leech_length: v })}
+                maxAllowed={sciraConstants?.MAIN_LEECH_MAX ?? SCIRA_SHADOW_LIMITS.MAIN_LEECH_MAX}
+                onChange={(v) => handleMainsailChange({ leech_length: v })}
               />
             </div>
 
@@ -264,7 +424,7 @@ export function ParameterPanel() {
                 max={30}
                 step={1}
                 unit="°"
-                onChange={(v) => setMainsail({ max_twist: v })}
+                onChange={(v) => handleMainsailChange({ max_twist: v })}
               />
               <Slider
                 label="Roach"
@@ -273,7 +433,8 @@ export function ParameterPanel() {
                 max={15}
                 step={1}
                 unit="%"
-                onChange={(v) => setMainsail({ roach: v / 100 })}
+                maxAllowed={SCIRA_SHADOW_LIMITS.ROACH_WARNING_THRESHOLD * 100}
+                onChange={(v) => handleMainsailChange({ roach: v / 100 })}
               />
             </div>
 
@@ -318,7 +479,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newDraft = [...mainsail.section_draft];
                     newDraft[0] = v / 100;
-                    setMainsail({ section_draft: newDraft, camber_foot: v / 100 });
+                    handleMainsailChange({ section_draft: newDraft, camber_foot: v / 100 });
                   }}
                 />
                 <Slider
@@ -331,7 +492,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newPos = [...mainsail.section_draft_position];
                     newPos[0] = v / 100;
-                    setMainsail({ section_draft_position: newPos, draft_position: v / 100 });
+                    handleMainsailChange({ section_draft_position: newPos, draft_position: v / 100 });
                   }}
                 />
               </div>
@@ -349,7 +510,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newDraft = [...mainsail.section_draft];
                     newDraft[1] = v / 100;
-                    setMainsail({ section_draft: newDraft });
+                    handleMainsailChange({ section_draft: newDraft });
                   }}
                 />
                 <Slider
@@ -362,7 +523,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newPos = [...mainsail.section_draft_position];
                     newPos[1] = v / 100;
-                    setMainsail({ section_draft_position: newPos });
+                    handleMainsailChange({ section_draft_position: newPos });
                   }}
                 />
               </div>
@@ -380,7 +541,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newDraft = [...mainsail.section_draft];
                     newDraft[2] = v / 100;
-                    setMainsail({ section_draft: newDraft, camber_head: v / 100 });
+                    handleMainsailChange({ section_draft: newDraft, camber_head: v / 100 });
                   }}
                 />
                 <Slider
@@ -393,7 +554,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newPos = [...mainsail.section_draft_position];
                     newPos[2] = v / 100;
-                    setMainsail({ section_draft_position: newPos });
+                    handleMainsailChange({ section_draft_position: newPos });
                   }}
                 />
               </div>
@@ -415,8 +576,8 @@ export function ParameterPanel() {
                 max={4115}
                 step={1}
                 unit="mm"
-                maxAllowed={sciraConstants?.JIB_LUFF_MAX}
-                onChange={(v) => setJib({ luff_length: v })}
+                maxAllowed={sciraConstants?.JIB_LUFF_MAX ?? SCIRA_SHADOW_LIMITS.JIB_LUFF_MAX}
+                onChange={(v) => handleJibChange({ luff_length: v })}
               />
               <NumericInput
                 label="Foot Length"
@@ -425,8 +586,8 @@ export function ParameterPanel() {
                 max={1829}
                 step={1}
                 unit="mm"
-                maxAllowed={sciraConstants?.JIB_FOOT_MAX}
-                onChange={(v) => setJib({ foot_length: v })}
+                maxAllowed={sciraConstants?.JIB_FOOT_MAX ?? SCIRA_SHADOW_LIMITS.JIB_FOOT_MAX}
+                onChange={(v) => handleJibChange({ foot_length: v })}
               />
               <NumericInput
                 label="Leech Length"
@@ -435,8 +596,8 @@ export function ParameterPanel() {
                 max={3962}
                 step={1}
                 unit="mm"
-                maxAllowed={sciraConstants?.JIB_LEECH_MAX}
-                onChange={(v) => setJib({ leech_length: v })}
+                maxAllowed={sciraConstants?.JIB_LEECH_MAX ?? SCIRA_SHADOW_LIMITS.JIB_LEECH_MAX}
+                onChange={(v) => handleJibChange({ leech_length: v })}
               />
             </div>
 
@@ -452,7 +613,7 @@ export function ParameterPanel() {
                 max={20}
                 step={1}
                 unit="°"
-                onChange={(v) => setJib({ max_twist: v })}
+                onChange={(v) => handleJibChange({ max_twist: v })}
               />
               <Slider
                 label="Leech Hollow"
@@ -461,7 +622,7 @@ export function ParameterPanel() {
                 max={8}
                 step={0.5}
                 unit="%"
-                onChange={(v) => setJib({ leech_hollow: v / 100 })}
+                onChange={(v) => handleJibChange({ leech_hollow: v / 100 })}
               />
             </div>
 
@@ -485,7 +646,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newDraft = [...jib.section_draft];
                     newDraft[0] = v / 100;
-                    setJib({ section_draft: newDraft, camber_foot: v / 100 });
+                    handleJibChange({ section_draft: newDraft, camber_foot: v / 100 });
                   }}
                 />
                 <Slider
@@ -498,7 +659,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newPos = [...jib.section_draft_position];
                     newPos[0] = v / 100;
-                    setJib({ section_draft_position: newPos, draft_position: v / 100 });
+                    handleJibChange({ section_draft_position: newPos, draft_position: v / 100 });
                   }}
                 />
               </div>
@@ -516,7 +677,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newDraft = [...jib.section_draft];
                     newDraft[1] = v / 100;
-                    setJib({ section_draft: newDraft });
+                    handleJibChange({ section_draft: newDraft });
                   }}
                 />
                 <Slider
@@ -529,7 +690,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newPos = [...jib.section_draft_position];
                     newPos[1] = v / 100;
-                    setJib({ section_draft_position: newPos });
+                    handleJibChange({ section_draft_position: newPos });
                   }}
                 />
               </div>
@@ -547,7 +708,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newDraft = [...jib.section_draft];
                     newDraft[2] = v / 100;
-                    setJib({ section_draft: newDraft, camber_head: v / 100 });
+                    handleJibChange({ section_draft: newDraft, camber_head: v / 100 });
                   }}
                 />
                 <Slider
@@ -560,7 +721,7 @@ export function ParameterPanel() {
                   onChange={(v) => {
                     const newPos = [...jib.section_draft_position];
                     newPos[2] = v / 100;
-                    setJib({ section_draft_position: newPos });
+                    handleJibChange({ section_draft_position: newPos });
                   }}
                 />
               </div>

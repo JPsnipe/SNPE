@@ -187,6 +187,9 @@ class SailMeshResponse(BaseModel):
 
     # Girths for display
     girths: dict  # {"MGT": 180.0, "MGU": 1000.0, ...}
+    
+    # Coordinate System Flag
+    is_global_coords: bool = False  # True if mesh is already in global rig coordinates
 
 
 class RigMeshResponse(BaseModel):
