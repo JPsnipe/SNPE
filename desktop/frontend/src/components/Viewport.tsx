@@ -1,8 +1,9 @@
 import { Canvas } from '@react-three/fiber';
-import { OrbitControls, Grid, Environment, PerspectiveCamera, Line } from '@react-three/drei';
-import { useMemo } from 'react';
+import { OrbitControls, Grid, Environment, PerspectiveCamera, Line, Html } from '@react-three/drei';
+import { useMemo, useCallback } from 'react';
 import * as THREE from 'three';
 import { useSailStore } from '../stores/sailStore';
+import { useWebSocket } from '../hooks/useWebSocket';
 import type { ColorAttributes, ColorMode, MeshData } from '../types';
 
 // Color scales for different visualization modes
@@ -90,6 +91,7 @@ function getVertexColors(
   const colors = new Float32Array(numVertices * 3);
 
   if (!colorAttributes || colorMode === 'solid') {
+    console.log(`[getVertexColors] Using solid color. colorAttributes=${!!colorAttributes}, colorMode=${colorMode}`);
     const defaultColor = new THREE.Color(defaultColorHex);
     for (let i = 0; i < numVertices; i++) {
       colors[i * 3] = defaultColor.r;
@@ -99,7 +101,7 @@ function getVertexColors(
     return colors;
   }
 
-  let data: number[];
+  let data: number[] | undefined;
   let scale: THREE.Color[];
 
   switch (colorMode) {
@@ -132,6 +134,21 @@ function getVertexColors(
       scale = COLOR_SCALES.camber;
   }
 
+  // Check if data is valid
+  if (!data || data.length === 0) {
+    console.warn(`[getVertexColors] No data for colorMode=${colorMode}, falling back to solid`);
+    const defaultColor = new THREE.Color(defaultColorHex);
+    for (let i = 0; i < numVertices; i++) {
+      colors[i * 3] = defaultColor.r;
+      colors[i * 3 + 1] = defaultColor.g;
+      colors[i * 3 + 2] = defaultColor.b;
+    }
+    return colors;
+  }
+
+  console.log(`[getVertexColors] colorMode=${colorMode}, data.length=${data.length}, numVertices=${numVertices}`);
+  console.log(`[getVertexColors] data range: [${Math.min(...data).toFixed(3)}, ${Math.max(...data).toFixed(3)}]`);
+
   for (let i = 0; i < numVertices; i++) {
     const value = data[i] ?? 0;
     const color = interpolateColor(value, scale);
@@ -155,8 +172,9 @@ const SNIPE_RIG = {
   lowerBandHeight: 1000,
 
   // Forestay attachment - SCIRA correct positions
-  // Bow is at -1850mm from mast (LOA=4720, mast_from_bow=1900, stemhead ~50mm aft of bow)
-  forestayDeckPoint: [-1850, 0, 0] as [number, number, number],
+  // Bow is at -1850mm from mast (MDP)
+  // Z: 450mm reflects the bow sheer height (accounts for curve)
+  forestayDeckPoint: [-1850, 0, 450] as [number, number, number],
   // Hound position: ~4500mm from deck per SCIRA typical setup
   forestayMastHeight: 4500,
 
@@ -172,103 +190,57 @@ const SCALE = 0.001;
 interface SailMeshProps {
   meshData: MeshData;
   defaultColor: number;
-  tackPosition: [number, number, number]; // World position of tack (mm)
-  headPosition?: [number, number, number]; // World position of head (mm) - for jib forestay alignment
-  luffLength: number; // Luff length in mm (needed for rotation calculation)
   sheetAngle: number;
   colorMode: ColorMode;
+  showWireframe: boolean;
+  tackPosition?: [number, number, number]; // Global boat coords [X, Y, Z]
+  isJib?: boolean;
+  // For jib: rotation axis is forestay direction, not vertical
+  rotationAxis?: [number, number, number]; // Unit vector in boat coords [X, Y, Z]
 }
 
-function SailMesh({ meshData, defaultColor, tackPosition, headPosition, luffLength, sheetAngle, colorMode }: SailMeshProps) {
-  // Debug: check if color attributes are present
-  console.log('SailMesh render - colorMode:', colorMode, 'has color_attributes:', !!meshData.color_attributes);
-
+/**
+ * SailMesh - Renders a sail surface in 3D
+ *
+ * COORDINATE SYSTEMS:
+ * - Boat coords: X=fore/aft (+aft), Y=transverse, Z=height (+up)
+ * - Three.js:    X=fore/aft (+aft), Y=height (+up), Z=transverse
+ *
+ * Backend ALWAYS returns sails already positioned in boat global coordinates.
+ *
+ * ROTATION AXIS:
+ * - Mainsail: rotates around mast (approximately vertical Y-axis in Three.js)
+ * - Jib: MUST rotate around forestay axis (angled, from bow to hound)
+ *   The forestay_unit vector is provided by the backend for correct jib rotation.
+ */
+function SailMesh({
+  meshData,
+  defaultColor,
+  sheetAngle,
+  colorMode,
+  showWireframe,
+  tackPosition = [0, 0, 0],
+  isJib = false,
+  rotationAxis,
+}: SailMeshProps) {
   const geometry = useMemo(() => {
     const geo = new THREE.BufferGeometry();
-
-    // Transform vertices from local sail coords to world coords
-    // Backend returns vertices in local sail coordinates:
-    //   - Tack at origin (0,0,0)
-    //   - Luff along Z axis (0,0,luffLength)
-    //   - X = chord direction, Y = camber depth
-    // Frontend positions sails using rig geometry (tackPosition, headPosition)
     const transformedVertices: number[] = [];
 
-    // Calculate rotation if headPosition is provided (for jib forestay alignment)
-    // The sail's local coords are: X=chord (luff to leech), Y=camber depth, Z=height
-    // We need to orient so chord points AFT (toward stern, +X in boat coords)
-    // and camber points to STARBOARD (or port depending on tack)
-    let rotationMatrix: THREE.Matrix4 | null = null;
-    if (headPosition) {
-      // Target luff direction: from tackPosition to headPosition (in Three.js coords)
-      // Boat coords: X=fore/aft, Y=transverse, Z=height
-      // Three.js: X=fore/aft, Y=height, Z=transverse
-      const luffDir = new THREE.Vector3(
-        headPosition[0] - tackPosition[0],
-        headPosition[2] - tackPosition[2], // Z becomes Y in Three.js
-        headPosition[1] - tackPosition[1]  // Y becomes Z in Three.js
-      ).normalize();
-
-      // Aft direction: chord should point toward stern (+X in Three.js)
-      const aftDir = new THREE.Vector3(1, 0, 0);
-
-      // Project aft direction onto plane perpendicular to luff
-      // This gives us the chord direction in the sail plane
-      const aftProjected = aftDir.clone().sub(
-        luffDir.clone().multiplyScalar(aftDir.dot(luffDir))
-      );
-
-      // If aft projection is too small (luff nearly horizontal pointing aft), use down
-      let chordDir: THREE.Vector3;
-      if (aftProjected.lengthSq() < 0.001) {
-        chordDir = new THREE.Vector3(0, -1, 0); // Fallback: chord points down
-      } else {
-        chordDir = aftProjected.normalize();
-      }
-
-      // Camber direction: perpendicular to both luff and chord
-      // This will point transversely (toward port or starboard)
-      const camberDir = new THREE.Vector3().crossVectors(luffDir, chordDir).normalize();
-
-      // Build rotation matrix from basis vectors
-      // Local sail coords: X=chord, Y=camber, Z=height (along luff)
-      // Map: local X → chordDir, local Y → camberDir, local Z → luffDir
-      rotationMatrix = new THREE.Matrix4().makeBasis(chordDir, luffDir, camberDir);
-    }
-
+    // Pivot handling: Subtract tack position to bring pivot to local origin [0,0,0]
+    // Rotate there, then move back in the JSX component
     for (const vertex of meshData.vertices) {
-      const x = vertex[0]; // chord direction (towards leech)
-      const y = vertex[1]; // camber depth
-      const z = vertex[2]; // height from foot
-
-      // Local Three.js coordinates (before rotation)
-      // X stays X, Z (height) becomes Y, Y (camber) becomes Z
-      let localX = x * SCALE;
-      let localY = z * SCALE;
-      let localZ = y * SCALE;
-
-      // Apply rotation if we have headPosition (jib forestay alignment)
-      if (rotationMatrix) {
-        const vec = new THREE.Vector3(localX, localY, localZ);
-        vec.applyMatrix4(rotationMatrix);
-        localX = vec.x;
-        localY = vec.y;
-        localZ = vec.z;
-      }
-
-      // Translate to tack position
-      const worldX = localX + (tackPosition[0] * SCALE);
-      const worldY = localY + (tackPosition[2] * SCALE);
-      const worldZ = localZ + (tackPosition[1] * SCALE);
-
-      transformedVertices.push(worldX, worldY, worldZ);
+      transformedVertices.push(
+        (vertex[0] - tackPosition[0]) * SCALE, // X pivot-centered
+        (vertex[2] - tackPosition[2]) * SCALE, // Y(up) pivot-centered
+        (vertex[1] - tackPosition[1]) * SCALE  // Z pivot-centered
+      );
     }
 
     const positions = new Float32Array(transformedVertices);
     const normals = new Float32Array(meshData.normals.flat());
     const indices = new Uint32Array(meshData.indices);
 
-    // Get vertex colors based on color mode
     const vertexColors = getVertexColors(
       meshData.color_attributes,
       colorMode,
@@ -280,52 +252,70 @@ function SailMesh({ meshData, defaultColor, tackPosition, headPosition, luffLeng
     geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(vertexColors, 3));
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
-
-    // Recompute normals for correct lighting
     geo.computeVertexNormals();
 
     return geo;
-  }, [meshData, tackPosition, headPosition, luffLength, colorMode, defaultColor]);
+  }, [meshData, colorMode, defaultColor, tackPosition]);
 
-  // Pivot point for sheeting - at tack position
-  const tackWorld = useMemo(() => new THREE.Vector3(
+  const wireframeGeometry = useMemo(() => {
+    if (!showWireframe) return null;
+    return new THREE.WireframeGeometry(geometry);
+  }, [geometry, showWireframe]);
+
+  // Compute rotation quaternion around the correct axis
+  const rotationQuaternion = useMemo(() => {
+    const angle = THREE.MathUtils.degToRad(sheetAngle);
+    const quat = new THREE.Quaternion();
+
+    if (isJib) {
+      // JIB: Rotate around forestay axis (angled)
+      // Use provided marker or calculate from SCIRA defaults
+      let axis = rotationAxis;
+      if (!axis) {
+        // Default forestay axis (no rake): from (-1850, 0, 450) to (0, 0, 4500)
+        // Vector = [1850, 0, 4050]
+        axis = [1850, 0, 4050];
+      }
+
+      // Convert boat coords to Three.js: X->X, Y->Z, Z->Y
+      const axisThree = new THREE.Vector3(
+        axis[0],  // X stays X (fore/aft)
+        axis[2],  // Z becomes Y (height)
+        axis[1]   // Y becomes Z (transverse)
+      ).normalize();
+
+      quat.setFromAxisAngle(axisThree, angle);
+    } else {
+      // MAINSAIL: Rotate around vertical (mast) axis
+      // In Three.js, Y is up, so rotate around Y
+      quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+    }
+    return quat;
+  }, [sheetAngle, isJib, rotationAxis]);
+
+  // Position is Three.js: X, Y(up), Z
+  const threePos: [number, number, number] = [
     tackPosition[0] * SCALE,
     tackPosition[2] * SCALE,
     tackPosition[1] * SCALE
-  ), [tackPosition]);
-
-  // Sheeting axis: along the luff direction
-  const sheetingAxis = useMemo(() => {
-    if (headPosition) {
-      return new THREE.Vector3(
-        headPosition[0] - tackPosition[0],
-        headPosition[2] - tackPosition[2],
-        headPosition[1] - tackPosition[1]
-      ).normalize();
-    }
-    return new THREE.Vector3(0, 1, 0); // Default: vertical
-  }, [tackPosition, headPosition]);
-
-  // Create sheeting rotation quaternion
-  const sheetingQuaternion = useMemo(() => {
-    const q = new THREE.Quaternion();
-    q.setFromAxisAngle(sheetingAxis, THREE.MathUtils.degToRad(sheetAngle));
-    return q;
-  }, [sheetingAxis, sheetAngle]);
+  ];
 
   return (
-    <group position={tackWorld} quaternion={sheetingQuaternion}>
-      <group position={tackWorld.clone().negate()}>
-        <mesh geometry={geometry}>
-          <meshStandardMaterial
-            vertexColors={colorMode !== 'solid'}
-            color={colorMode === 'solid' ? defaultColor : undefined}
-            side={THREE.DoubleSide}
-            roughness={0.6}
-            metalness={0.1}
-          />
-        </mesh>
-      </group>
+    <group position={threePos} quaternion={rotationQuaternion}>
+      <mesh geometry={geometry}>
+        <meshStandardMaterial
+          vertexColors={colorMode !== 'solid'}
+          color={colorMode === 'solid' ? defaultColor : 0xffffff}
+          side={THREE.DoubleSide}
+          roughness={0.6}
+          metalness={0.1}
+        />
+      </mesh>
+      {showWireframe && wireframeGeometry && (
+        <lineSegments geometry={wireframeGeometry}>
+          <lineBasicMaterial color={0x000000} opacity={0.3} transparent />
+        </lineSegments>
+      )}
     </group>
   );
 }
@@ -347,18 +337,34 @@ function MastGeometry() {
 }
 
 function ForestayGeometry() {
-  const { rig } = useSailStore();
+  const { rig, rigMarkers } = useSailStore();
 
   const points = useMemo(() => {
-    // Stemhead fitting at bow - deck is higher at bow due to sheer
-    // Bow freeboard ~450mm, mast freeboard ~300mm, difference = 150mm
-    // So stemhead is about 150mm above mast deck level
-    const bowDeckHeight = 0.15; // 150mm above mast deck (in meters)
+    // Use backend markers if available (includes rake calculations)
+    if (rigMarkers?.forestay_deck && rigMarkers?.forestay_hound) {
+      // Backend coords: X, Y, Z -> Three.js: X, Z, Y (swap Y and Z)
+      const deckPoint = new THREE.Vector3(
+        rigMarkers.forestay_deck[0] * SCALE,  // X
+        rigMarkers.forestay_deck[2] * SCALE,  // Z -> Y (height)
+        rigMarkers.forestay_deck[1] * SCALE   // Y -> Z (transverse)
+      );
+      const houndPoint = new THREE.Vector3(
+        rigMarkers.forestay_hound[0] * SCALE,
+        rigMarkers.forestay_hound[2] * SCALE,
+        rigMarkers.forestay_hound[1] * SCALE
+      );
+      return [deckPoint, houndPoint];
+    }
 
+    // Fallback: use local rig parameters (no rake)
+    // Forestay deck point: bow stemhead at Z=450mm (sheer height)
+    const bowZ = rig.forestay_deck_point[2] || 450;
+
+    // Mapped to Three.js: X→X, Z→Y(up), Y→Z(transverse)
     const deckPoint = new THREE.Vector3(
       rig.forestay_deck_point[0] * SCALE,  // X: forward at bow
-      bowDeckHeight,                         // Y: deck height at bow (sheer line)
-      0                                      // Z: centerline
+      bowZ * SCALE,                         // Y: deck height at bow (with sheer)
+      rig.forestay_deck_point[1] * SCALE   // Z: transverse (centerline = 0)
     );
     const mastPoint = new THREE.Vector3(
       0,                                     // X: at mast
@@ -366,7 +372,7 @@ function ForestayGeometry() {
       0                                      // Z: centerline
     );
     return [deckPoint, mastPoint];
-  }, [rig]);
+  }, [rig, rigMarkers]);
 
   return (
     <Line
@@ -378,177 +384,357 @@ function ForestayGeometry() {
 }
 
 function BlackBands() {
-  const { rig } = useSailStore();
-  const radius = SNIPE_RIG.mastDiameter * SCALE / 2 + 0.005;
+  const { rig, mainsail, rigMarkers } = useSailStore();
+  // Increased clearance: +25mm outside mast surface for visibility
+  const bandRadius = SNIPE_RIG.mastDiameter * SCALE / 2 + 0.025;
+  // Thicker tube: 25mm bands for better visibility
+  const tubeRadius = 0.025;
+
+  // Get band positions from backend markers (with rake) or fallback to local calculation
+  const upperBandPos = useMemo(() => {
+    if (rigMarkers) {
+      // Backend coords: X, Y, Z -> Three.js: X, Z, Y
+      return [
+        rigMarkers.upper_band[0] * SCALE,
+        rigMarkers.upper_band[2] * SCALE,
+        rigMarkers.upper_band[1] * SCALE
+      ] as [number, number, number];
+    }
+    return [0, rig.upper_band_height * SCALE, 0] as [number, number, number];
+  }, [rigMarkers, rig.upper_band_height]);
+
+  const lowerBandPos = useMemo(() => {
+    if (rigMarkers) {
+      return [
+        rigMarkers.lower_band[0] * SCALE,
+        rigMarkers.lower_band[2] * SCALE,
+        rigMarkers.lower_band[1] * SCALE
+      ] as [number, number, number];
+    }
+    return [0, rig.lower_band_height * SCALE, 0] as [number, number, number];
+  }, [rigMarkers, rig.lower_band_height]);
+
+  // Calculate mainsail tack position based on vertical offset
+  const mainsailTackHeight = rigMarkers
+    ? rigMarkers.mainsail_tack[2] * SCALE  // Use backend Z (height)
+    : (rig.lower_band_height + mainsail.mast_vertical_offset) * SCALE;
+
+  const tackAboveLowerBand = mainsail.mast_vertical_offset;
 
   return (
     <>
-      <mesh position={[0, rig.upper_band_height * SCALE, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[radius, 0.008, 8, 32]} />
-        <meshStandardMaterial color="#000000" />
-      </mesh>
-      <mesh position={[0, rig.lower_band_height * SCALE, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[radius, 0.008, 8, 32]} />
-        <meshStandardMaterial color="#000000" />
-      </mesh>
+      {/* Upper black band - SCIRA measurement limit for mainsail head */}
+      <group position={upperBandPos}>
+        <mesh rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[bandRadius, tubeRadius, 16, 48]} />
+          <meshStandardMaterial color="#000000" roughness={0.8} />
+        </mesh>
+        {/* Height label for upper band */}
+        <Html position={[0.15, 0, 0]} center distanceFactor={8}>
+          <div className="bg-black/80 text-white text-xs px-2 py-1 rounded whitespace-nowrap font-mono">
+            Upper Band: {rig.upper_band_height}mm
+          </div>
+        </Html>
+      </group>
+
+      {/* Lower black band - SCIRA measurement limit for mainsail tack */}
+      <group position={lowerBandPos}>
+        <mesh rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[bandRadius, tubeRadius, 16, 48]} />
+          <meshStandardMaterial color="#000000" roughness={0.8} />
+        </mesh>
+        {/* Height label for lower band */}
+        <Html position={[0.15, 0, 0]} center distanceFactor={8}>
+          <div className="bg-black/80 text-white text-xs px-2 py-1 rounded whitespace-nowrap font-mono">
+            Lower Band: {rig.lower_band_height}mm
+          </div>
+        </Html>
+      </group>
+
+      {/* Measurement line showing mainsail tack position relative to lower band */}
+      {tackAboveLowerBand >= 0 && (
+        <group>
+          {/* Vertical measurement line from lower band to tack */}
+          <Line
+            points={[
+              new THREE.Vector3(lowerBandPos[0] + 0.08, lowerBandPos[1], lowerBandPos[2]),
+              new THREE.Vector3(lowerBandPos[0] + 0.08, mainsailTackHeight, lowerBandPos[2]),
+            ]}
+            color="#fbbf24"
+            lineWidth={2}
+          />
+          {/* Horizontal ticks */}
+          <Line
+            points={[
+              new THREE.Vector3(lowerBandPos[0] + 0.06, lowerBandPos[1], lowerBandPos[2]),
+              new THREE.Vector3(lowerBandPos[0] + 0.10, lowerBandPos[1], lowerBandPos[2]),
+            ]}
+            color="#fbbf24"
+            lineWidth={2}
+          />
+          <Line
+            points={[
+              new THREE.Vector3(lowerBandPos[0] + 0.06, mainsailTackHeight, lowerBandPos[2]),
+              new THREE.Vector3(lowerBandPos[0] + 0.10, mainsailTackHeight, lowerBandPos[2]),
+            ]}
+            color="#fbbf24"
+            lineWidth={2}
+          />
+          {/* Clearance label */}
+          <Html
+            position={[lowerBandPos[0] + 0.18, (lowerBandPos[1] + mainsailTackHeight) / 2, lowerBandPos[2]]}
+            center
+            distanceFactor={8}
+          >
+            <div className="bg-yellow-600/90 text-white text-xs px-2 py-1 rounded whitespace-nowrap font-mono">
+              Holgura: {tackAboveLowerBand.toFixed(0)}mm
+            </div>
+          </Html>
+        </group>
+      )}
     </>
   );
 }
 
-// 3D Hull visualization - simplified hard-chine Snipe hull
-// Positioned so mast step (deck at mast position) is at Y=0 in Three.js
-function SnipeHull3D() {
-  const geometry = useMemo(() => {
-    const geo = new THREE.BufferGeometry();
+// Hull Reference Lines - lightweight technical visualization
+// Replaces solid hull mesh with clean reference lines for professional CFD context
+function HullReferenceLines() {
+  // Snipe hull parameters (mm) per SCIRA specifications
+  const LOA = 4720;
+  const BEAM = 1520;
+  const MAST_FROM_BOW = 1900;
+  const FREEBOARD_BOW = 450;
+  const FREEBOARD_MID = 300;
+  const FREEBOARD_STERN = 350;
+  const DECK_OFFSET = -FREEBOARD_MID;
 
-    // Snipe hull parameters (mm) per SCIRA specifications
-    const LOA = 4720;           // Length overall: 15'6" = 4724mm, use 4720
-    const BEAM = 1520;          // Max beam: 5'0" = 1524mm, use 1520
-    const MAST_FROM_BOW = 1900; // Mast position from bow
-    const FREEBOARD_BOW = 450;  // Freeboard at bow
-    const FREEBOARD_MID = 300;  // Freeboard at mast (deck level = 0 reference)
-    const FREEBOARD_STERN = 350;
-    const DRAFT = 150;          // Draft with centerboard up
+  // Generate sheer line (deck edge) points
+  const sheerLine = useMemo(() => {
+    const numPoints = 40;
+    const starboardPoints: THREE.Vector3[] = [];
+    const portPoints: THREE.Vector3[] = [];
 
-    // Deck at mast is our reference Y=0, so we offset everything
-    // to put deck level at Y=0 in Three.js coordinates
-    const DECK_OFFSET = -FREEBOARD_MID; // Shift hull down so deck at mast = Y=0
+    for (let i = 0; i <= numPoints; i++) {
+      const t = i / numPoints;
+      const xPos = t * LOA - MAST_FROM_BOW;
 
-    const numSections = 16;     // More sections for smoother hull
-    const vertices: number[] = [];
-    const indices: number[] = [];
-
-    // Generate hull sections from bow to stern
-    for (let i = 0; i <= numSections; i++) {
-      const t = i / numSections; // 0 = bow, 1 = stern
-      const xPos = t * LOA - MAST_FROM_BOW; // X relative to mast (negative = forward)
-
-      // Beam variation along hull - Snipe has hard chines
+      // Beam at this station
       let beamRatio: number;
       if (t < 0.12) {
-        // Bow section - sharp entry
         beamRatio = 0.05 + 0.95 * (t / 0.12);
       } else if (t > 0.82) {
-        // Stern section - transom narrows
         beamRatio = 1.0 - 0.35 * ((t - 0.82) / 0.18);
       } else {
-        // Mid section - full beam
         beamRatio = 1.0;
       }
       const halfBeam = (BEAM / 2) * beamRatio;
 
-      // Freeboard (sheer line) interpolation
+      // Freeboard interpolation
       let freeboard: number;
       if (t < 0.4) {
         freeboard = FREEBOARD_BOW - (FREEBOARD_BOW - FREEBOARD_MID) * (t / 0.4);
       } else {
         freeboard = FREEBOARD_MID - (FREEBOARD_MID - FREEBOARD_STERN) * ((t - 0.4) / 0.6);
       }
+      const y = (freeboard + DECK_OFFSET) * SCALE;
 
-      // Hull depth (keel/bottom) - Snipe has relatively flat bottom
-      const depth = -DRAFT * (1 - t * 0.25);
-
-      // Section profile points (5 per section for hard chine shape)
-      const chineWidth = halfBeam * 0.75;  // Chine at 75% of beam
-      const chineHeight = depth + 80;       // Chine above keel
-
-      // Apply deck offset to put deck at mast position = Y=0
-      const freeboardY = (freeboard + DECK_OFFSET) * SCALE;
-      const chineY = (chineHeight + DECK_OFFSET) * SCALE;
-      const keelY = (depth + DECK_OFFSET) * SCALE;
-
-      // Vertices: keel center, chine stbd, sheer stbd, sheer port, chine port
-      vertices.push(xPos * SCALE, keelY, 0);                           // Keel center
-      vertices.push(xPos * SCALE, chineY, chineWidth * SCALE);         // Chine starboard
-      vertices.push(xPos * SCALE, freeboardY, halfBeam * SCALE);       // Sheer starboard
-      vertices.push(xPos * SCALE, freeboardY, -halfBeam * SCALE);      // Sheer port
-      vertices.push(xPos * SCALE, chineY, -chineWidth * SCALE);        // Chine port
+      starboardPoints.push(new THREE.Vector3(xPos * SCALE, y, halfBeam * SCALE));
+      portPoints.push(new THREE.Vector3(xPos * SCALE, y, -halfBeam * SCALE));
     }
 
-    // Create triangles between sections
-    const pointsPerSection = 5;
-    for (let i = 0; i < numSections; i++) {
-      const baseIdx = i * pointsPerSection;
-      const nextBaseIdx = (i + 1) * pointsPerSection;
+    return { starboard: starboardPoints, port: portPoints };
+  }, []);
 
-      // Connect each strip of the hull surface
-      for (let j = 0; j < pointsPerSection - 1; j++) {
-        const v0 = baseIdx + j;
-        const v1 = baseIdx + j + 1;
-        const v2 = nextBaseIdx + j;
-        const v3 = nextBaseIdx + j + 1;
+  // Generate waterline points (at Z=0 in boat coords, Y=0 in Three.js after offset)
+  const waterline = useMemo(() => {
+    const numPoints = 40;
+    const starboardPoints: THREE.Vector3[] = [];
+    const portPoints: THREE.Vector3[] = [];
+    const waterlineY = DECK_OFFSET * SCALE; // Waterline at deck offset level
 
-        // Two triangles per quad
-        indices.push(v0, v2, v1);
-        indices.push(v1, v2, v3);
+    for (let i = 0; i <= numPoints; i++) {
+      const t = i / numPoints;
+      const xPos = t * LOA - MAST_FROM_BOW;
+
+      // Waterline beam (narrower than sheer, typical hull shape)
+      let beamRatio: number;
+      if (t < 0.15) {
+        beamRatio = 0.02 + 0.98 * (t / 0.15);
+      } else if (t > 0.85) {
+        beamRatio = 1.0 - 0.5 * ((t - 0.85) / 0.15);
+      } else {
+        beamRatio = 0.9 + 0.1 * Math.sin(Math.PI * (t - 0.15) / 0.7);
       }
-      // Close the hull (connect last point to first to complete the section)
-      const v0 = baseIdx + pointsPerSection - 1;
-      const v1 = baseIdx;
-      const v2 = nextBaseIdx + pointsPerSection - 1;
-      const v3 = nextBaseIdx;
-      indices.push(v0, v2, v1);
-      indices.push(v1, v2, v3);
+      const halfBeam = (BEAM / 2) * beamRatio * 0.85; // Waterline ~85% of max beam
+
+      starboardPoints.push(new THREE.Vector3(xPos * SCALE, waterlineY, halfBeam * SCALE));
+      portPoints.push(new THREE.Vector3(xPos * SCALE, waterlineY, -halfBeam * SCALE));
     }
 
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
+    return { starboard: starboardPoints, port: portPoints };
+  }, []);
 
-    return geo;
+  // Deck centerline
+  const deckCenterline = useMemo(() => {
+    const bowX = -MAST_FROM_BOW * SCALE;
+    const sternX = (LOA - MAST_FROM_BOW) * SCALE;
+    const bowY = (FREEBOARD_BOW + DECK_OFFSET) * SCALE;
+    const midY = 0; // Deck at mast = 0
+    const sternY = (FREEBOARD_STERN + DECK_OFFSET) * SCALE;
+
+    return [
+      new THREE.Vector3(bowX, bowY, 0),
+      new THREE.Vector3(0, midY, 0),
+      new THREE.Vector3(sternX, sternY, 0),
+    ];
+  }, []);
+
+  // Mast step marker
+  const mastStepMarker = useMemo(() => {
+    const size = 0.05; // 50mm square marker
+    return [
+      new THREE.Vector3(-size, 0, -size),
+      new THREE.Vector3(-size, 0, size),
+      new THREE.Vector3(size, 0, size),
+      new THREE.Vector3(size, 0, -size),
+      new THREE.Vector3(-size, 0, -size),
+    ];
   }, []);
 
   return (
-    <mesh geometry={geometry}>
-      <meshStandardMaterial
-        color="#1e3a5f"
-        transparent
-        opacity={0.7}
-        side={THREE.DoubleSide}
-        roughness={0.6}
+    <group>
+      {/* Sheer lines (deck edge) - cyan */}
+      <Line points={sheerLine.starboard} color="#22d3ee" lineWidth={1.5} />
+      <Line points={sheerLine.port} color="#22d3ee" lineWidth={1.5} />
+
+      {/* Close bow */}
+      <Line
+        points={[sheerLine.starboard[0], sheerLine.port[0]]}
+        color="#22d3ee"
+        lineWidth={1.5}
       />
-    </mesh>
+      {/* Close stern (transom) */}
+      <Line
+        points={[
+          sheerLine.starboard[sheerLine.starboard.length - 1],
+          sheerLine.port[sheerLine.port.length - 1]
+        ]}
+        color="#22d3ee"
+        lineWidth={1.5}
+      />
+
+      {/* Waterline - darker cyan/grey */}
+      <Line points={waterline.starboard} color="#64748b" lineWidth={1} />
+      <Line points={waterline.port} color="#64748b" lineWidth={1} />
+      {/* Close bow waterline */}
+      <Line
+        points={[waterline.starboard[0], waterline.port[0]]}
+        color="#64748b"
+        lineWidth={1}
+      />
+      {/* Close stern waterline */}
+      <Line
+        points={[
+          waterline.starboard[waterline.starboard.length - 1],
+          waterline.port[waterline.port.length - 1]
+        ]}
+        color="#64748b"
+        lineWidth={1}
+      />
+
+      {/* Deck centerline - subtle grey */}
+      <Line points={deckCenterline} color="#475569" lineWidth={1} dashed dashSize={0.1} gapSize={0.05} />
+
+      {/* Mast step marker - white */}
+      <Line points={mastStepMarker} color="#ffffff" lineWidth={2} />
+    </group>
   );
 }
 
 // Anchor point markers - shows tack, head, and attachment points
+// Uses backend-calculated positions (single source of truth with rake applied)
 function AnchorMarkers() {
-  const { rig, mainsail, jib } = useSailStore();
+  const { rigMarkers, rig, mainsail } = useSailStore();
 
   const markers = useMemo(() => {
-    const mainsailTackHeight = rig.upper_band_height - mainsail.luff_length;
+    // If we have backend markers, use them (they include rake calculations)
+    if (rigMarkers) {
+      // Backend returns boat coords: X=fore/aft, Y=transverse, Z=height
+      // Three.js needs: X=fore/aft, Y=height, Z=transverse (swap Y↔Z)
+      return [
+        {
+          pos: [
+            rigMarkers.mainsail_tack[0] * SCALE,
+            rigMarkers.mainsail_tack[2] * SCALE,
+            rigMarkers.mainsail_tack[1] * SCALE
+          ] as [number, number, number],
+          color: '#ff6b6b',
+          label: 'Main Tack'
+        },
+        {
+          pos: [
+            rigMarkers.mainsail_head[0] * SCALE,
+            rigMarkers.mainsail_head[2] * SCALE,
+            rigMarkers.mainsail_head[1] * SCALE
+          ] as [number, number, number],
+          color: '#ff6b6b',
+          label: 'Main Head'
+        },
+        {
+          pos: [
+            rigMarkers.jib_tack[0] * SCALE,
+            rigMarkers.jib_tack[2] * SCALE,
+            rigMarkers.jib_tack[1] * SCALE
+          ] as [number, number, number],
+          color: '#4ecdc4',
+          label: 'Jib Tack'
+        },
+        {
+          pos: [
+            rigMarkers.jib_head[0] * SCALE,
+            rigMarkers.jib_head[2] * SCALE,
+            rigMarkers.jib_head[1] * SCALE
+          ] as [number, number, number],
+          color: '#4ecdc4',
+          label: 'Hound'
+        },
+      ];
+    }
+
+    // Fallback: calculate locally (no rake) when markers not available
+    // These use SCIRA-compliant default values
+    const mainsailTackHeight = rig.lower_band_height + mainsail.mast_vertical_offset;
+    const mainsailHeadHeight = mainsailTackHeight + mainsail.luff_length;
+    // Jib tack is at bow stemhead: Z = 450mm (bow sheer height)
+    const jibTackZ = rig.forestay_deck_point[2] || 450;
 
     return [
-      // Mainsail tack (on mast)
       {
         pos: [0, mainsailTackHeight * SCALE, 0] as [number, number, number],
         color: '#ff6b6b',
         label: 'Main Tack'
       },
-      // Mainsail head (upper black band)
       {
-        pos: [0, rig.upper_band_height * SCALE, 0] as [number, number, number],
+        pos: [0, mainsailHeadHeight * SCALE, 0] as [number, number, number],
         color: '#ff6b6b',
         label: 'Main Head'
       },
-      // Jib tack (stemhead fitting at bow - deck is 150mm higher due to sheer)
       {
         pos: [
-          rig.forestay_deck_point[0] * SCALE,  // X: at bow
-          0.15,                                  // Y: bow deck height (150mm above mast deck)
-          0                                      // Z: centerline
+          rig.forestay_deck_point[0] * SCALE,
+          jibTackZ * SCALE,
+          rig.forestay_deck_point[1] * SCALE
         ] as [number, number, number],
         color: '#4ecdc4',
         label: 'Jib Tack'
       },
-      // Jib head / Hound (forestay mast attachment)
       {
         pos: [0, rig.forestay_mast_height * SCALE, 0] as [number, number, number],
         color: '#4ecdc4',
         label: 'Hound'
       },
     ];
-  }, [rig, mainsail, jib]);
+  }, [rigMarkers, rig, mainsail]);
 
   return (
     <group>
@@ -599,9 +785,6 @@ function Scene() {
   const {
     mainsailMesh,
     jibMesh,
-    rig,
-    mainsail,
-    jib,
     mainsailSheetAngle,
     jibSheetAngle,
     showMast,
@@ -609,34 +792,22 @@ function Scene() {
     showBlackBands,
     showHull,
     showBothSails,
+    showWireframe,
     selectedSail,
     colorMode,
+    rigMarkers,
   } = useSailStore();
 
-  // Position arrays use boat coordinates: [X, Y, Z]
-  // X = forward/aft (negative = forward toward bow)
-  // Y = port/starboard (0 = centerline)
-  // Z = height (0 = deck level)
-  // SailMesh transforms these to Three.js: X→X, Z→Y(up), Y→Z
-
-  // Mainsail positioning: tack at lower band, head at upper band (both on mast at X=0, Y=0)
-  const mainsailTackHeight = rig.upper_band_height - mainsail.luff_length;
-  const mainsailTack: [number, number, number] = [0, 0, mainsailTackHeight];
-  const mainsailHead: [number, number, number] = [0, 0, rig.upper_band_height];
-
-  // Jib positioning: tack at stemhead fitting (bow), head at hound (on mast)
-  // Bow deck is ~150mm higher than mast deck due to sheer line
-  const bowDeckHeight = 150; // mm above mast deck
-  const jibTack: [number, number, number] = [
-    rig.forestay_deck_point[0],  // X: forward at bow (-1850mm)
-    0,                            // Y: centerline
-    bowDeckHeight                 // Z: bow deck height (sheer line)
-  ];
-  const jibHead: [number, number, number] = [
-    0,                            // X: on mast
-    0,                            // Y: centerline
-    rig.forestay_mast_height      // Z: hound height (4500mm)
-  ];
+  // ============================================================================
+  // COORDINATE SYSTEMS:
+  // ============================================================================
+  // Boat coords: X=fore/aft (+aft), Y=transverse, Z=height (+up)
+  // Three.js:    X=fore/aft (+aft), Y=height (+up), Z=transverse
+  // Transformation: boat.Y ↔ boat.Z (swap Y and Z)
+  //
+  // Backend ALWAYS returns sails positioned in boat global coordinates.
+  // Frontend only swaps Y↔Z for Three.js - no local positioning needed.
+  // ============================================================================
 
   const showMainsail = showBothSails || selectedSail === 'mainsail' || selectedSail === 'rig';
   const showJib = showBothSails || selectedSail === 'jib' || selectedSail === 'rig';
@@ -663,7 +834,7 @@ function Scene() {
         followCamera={false}
       />
 
-      {showHull && <SnipeHull3D />}
+      {showHull && <HullReferenceLines />}
       {showMast && <MastGeometry />}
       {showForestay && <ForestayGeometry />}
       {showBlackBands && <BlackBands />}
@@ -673,11 +844,11 @@ function Scene() {
         <SailMesh
           meshData={mainsailMesh.mesh}
           defaultColor={0xe8e4d9}
-          tackPosition={mainsailTack}
-          headPosition={mainsailHead}
-          luffLength={mainsail.luff_length}
           sheetAngle={mainsailSheetAngle}
           colorMode={colorMode}
+          showWireframe={showWireframe}
+          tackPosition={rigMarkers ? (rigMarkers.mainsail_tack as [number, number, number]) : [0, 0, 1000]}
+          isJib={false}
         />
       )}
 
@@ -685,11 +856,12 @@ function Scene() {
         <SailMesh
           meshData={jibMesh.mesh}
           defaultColor={0xf0ece3}
-          tackPosition={jibTack}
-          headPosition={jibHead}
-          luffLength={jib.luff_length}
           sheetAngle={jibSheetAngle}
           colorMode={colorMode}
+          showWireframe={showWireframe}
+          tackPosition={rigMarkers ? (rigMarkers.jib_tack as [number, number, number]) : [-1850, 0, 450]}
+          isJib={true}
+          rotationAxis={rigMarkers?.forestay_unit}
         />
       )}
 
@@ -711,8 +883,33 @@ export function Viewport() {
     setMainsailSheetAngle,
     setJibSheetAngle,
     colorMode,
+    showWireframe,
     setViewSetting
   } = useSailStore();
+
+  const { updateMainsailTrim, updateJibTrim } = useWebSocket();
+
+  // Handlers: update local state immediately for smooth visualization
+  // Backend sync happens on mouse release (onMouseUp/onTouchEnd)
+  const handleMainsailTrimChange = useCallback((angle: number) => {
+    setMainsailSheetAngle(angle);  // Instant local update for smooth 3D rotation
+  }, [setMainsailSheetAngle]);
+
+  const handleJibTrimChange = useCallback((angle: number) => {
+    setJibSheetAngle(angle);  // Instant local update for smooth 3D rotation
+  }, [setJibSheetAngle]);
+
+  // Sync to backend only when slider is released (for export consistency)
+  const syncMainsailTrimToBackend = useCallback(() => {
+    const { mainsailSheetAngle } = useSailStore.getState();
+    updateMainsailTrim(mainsailSheetAngle);
+  }, [updateMainsailTrim]);
+
+  const syncJibTrimToBackend = useCallback(() => {
+    const { jibSheetAngle } = useSailStore.getState();
+    console.log('[TRIM] Syncing jib to backend, angle:', jibSheetAngle);
+    updateJibTrim(jibSheetAngle);
+  }, [updateJibTrim]);
 
   const colorModes: ColorMode[] = ['solid', 'camber', 'twist', 'height', 'curvature', 'pressure', 'draft'];
 
@@ -743,15 +940,27 @@ export function Viewport() {
             <button
               key={mode}
               onClick={() => setViewSetting('colorMode', mode)}
-              className={`px-2 py-1 rounded text-left transition-colors ${
-                colorMode === mode
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-              }`}
+              className={`px-2 py-1 rounded text-left transition-colors ${colorMode === mode
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
             >
               {COLOR_MODE_LABELS[mode]}
             </button>
           ))}
+        </div>
+
+        {/* Wireframe toggle */}
+        <div className="mt-3 pt-2 border-t border-slate-700">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showWireframe}
+              onChange={(e) => setViewSetting('showWireframe', e.target.checked)}
+              className="w-3 h-3 rounded"
+            />
+            <span className="text-slate-300 text-[11px]">Show Mesh Wireframe</span>
+          </label>
         </div>
 
         {/* Color legend */}
@@ -787,7 +996,9 @@ export function Viewport() {
             max={90}
             step={1}
             value={mainsailSheetAngle}
-            onChange={(e) => setMainsailSheetAngle(parseFloat(e.target.value))}
+            onChange={(e) => handleMainsailTrimChange(parseFloat(e.target.value))}
+            onPointerUp={syncMainsailTrimToBackend}
+            onTouchEnd={syncMainsailTrimToBackend}
             className="w-40 h-1 rounded-lg appearance-none cursor-pointer bg-slate-700"
             style={{
               background: `linear-gradient(to right,
@@ -821,7 +1032,9 @@ export function Viewport() {
             max={90}
             step={1}
             value={jibSheetAngle}
-            onChange={(e) => setJibSheetAngle(parseFloat(e.target.value))}
+            onChange={(e) => handleJibTrimChange(parseFloat(e.target.value))}
+            onPointerUp={syncJibTrimToBackend}
+            onTouchEnd={syncJibTrimToBackend}
             className="w-40 h-1 rounded-lg appearance-none cursor-pointer bg-slate-700"
             style={{
               background: `linear-gradient(to right,

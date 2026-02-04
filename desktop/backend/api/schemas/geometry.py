@@ -18,9 +18,9 @@ class MainsailParametersSchema(BaseModel):
     """Mainsail configuration - mirrors MainsailParameters dataclass."""
 
     # Dimensions in mm (SCIRA limits in comments)
-    luff_length: float = Field(default=6400.0, ge=5000, le=6477, description="Luff length (max 6477mm)")
-    foot_length: float = Field(default=2700.0, ge=2000, le=2743, description="Foot length (max 2743mm)")
-    leech_length: float = Field(default=7000.0, ge=6000, le=7010, description="Leech length (max 7010mm)")
+    luff_length: float = Field(default=6400.0, ge=100, le=8000, description="Luff length")
+    foot_length: float = Field(default=2700.0, ge=100, le=4000, description="Foot length")
+    leech_length: float = Field(default=7000.0, ge=100, le=9000, description="Leech length")
 
     # Legacy shape parameters (used if section_* not provided)
     camber_foot: float = Field(default=0.10, ge=0.04, le=0.18, description="Camber at foot (fraction)")
@@ -78,9 +78,9 @@ class JibParametersSchema(BaseModel):
     """Jib configuration - mirrors JibParameters dataclass."""
 
     # Dimensions in mm
-    luff_length: float = Field(default=4100.0, ge=3500, le=4115, description="Luff length (max 4115mm)")
-    leech_length: float = Field(default=3950.0, ge=3400, le=3962, description="Leech length (max 3962mm)")
-    foot_length: float = Field(default=1800.0, ge=1400, le=1829, description="Foot length (max 1829mm)")
+    luff_length: float = Field(default=4100.0, ge=100, le=6000, description="Luff length")
+    leech_length: float = Field(default=3950.0, ge=100, le=6000, description="Leech length")
+    foot_length: float = Field(default=1800.0, ge=100, le=4000, description="Foot length")
 
     # Legacy shape parameters (used if section_* not provided)
     camber_foot: float = Field(default=0.12, ge=0.06, le=0.20, description="Camber at foot")
@@ -130,15 +130,15 @@ class RigParametersSchema(BaseModel):
     """Rig positioning - mirrors RigParameters dataclass per SCIRA 2025."""
 
     mast_rake: float = Field(default=0.0, ge=-5, le=10, description="Mast rake aft (degrees)")
-    mast_deck_pivot: Tuple[float, float, float] = Field(default=(0.0, 0.0, 0.0))
+    mast_deck_pivot: Tuple[float, float, float] = Field(default=(0.0, 0.0, -150.0))
     mast_length: float = Field(default=6500.0, ge=6000, le=7000)
     mast_diameter: float = Field(default=75.0, ge=50, le=100)
-    # Forestay deck point: at bow (mast from bow ~1900mm, with fitting offset)
-    forestay_deck_point: Tuple[float, float, float] = Field(default=(-1850.0, 0.0, 0.0))
+    # Forestay deck point: at bow sheer line (~450mm above waterline)
+    forestay_deck_point: Tuple[float, float, float] = Field(default=(-1850.0, 0.0, 450.0))
     # Hound position (forestay attachment on mast) - SCIRA typical ~4500mm
     forestay_mast_height: float = Field(default=4500.0, ge=4000, le=5000, description="Hound height (mm)")
-    upper_band_height: float = Field(default=6112.0, description="Upper black band height from MDP")
-    lower_band_height: float = Field(default=1000.0, description="Lower black band height from MDP")
+    upper_band_height: float = Field(default=5812.0, description="Upper black band height (Z = 700 + 5112)")
+    lower_band_height: float = Field(default=700.0, description="Lower black band height (Z = 700)")
 
 
 class MeshPosition(BaseModel):
@@ -197,6 +197,7 @@ class RigMeshResponse(BaseModel):
     forestay_line: List[List[float]]
     upper_band_ring: List[List[float]]
     lower_band_ring: List[List[float]]
+    markers: Dict[str, List[float]]  # Anchor positions for visualization
 
 
 class GirthResponse(BaseModel):

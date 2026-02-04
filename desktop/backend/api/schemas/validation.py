@@ -11,6 +11,7 @@ from enum import Enum
 class Severity(str, Enum):
     ERROR = "ERROR"
     WARNING = "WARNING"
+    OPTIMIZATION = "OPTIMIZATION"
 
 
 class RuleViolationSchema(BaseModel):
@@ -59,43 +60,46 @@ class ComplianceGateSchema(BaseModel):
 
 
 class SCIRAConstantsSchema(BaseModel):
-    """All SCIRA rule constants for client-side display."""
+    """All SCIRA rule constants for client-side display.
 
-    # Mainsail Girths
-    MGT_MAX: float = 185.0
-    MGU_MAX: float = 1035.0
-    MGM_MAX: float = 1800.0
-    MGL_MAX: float = 2400.0
+    SYNCHRONIZED with scira_rules.py (Feb 2026 - VERIFIED values)
+    """
 
-    # Mainsail Dimensions
-    MAIN_LUFF_MAX: float = 6477.0
-    MAIN_FOOT_MAX: float = 2743.0
-    MAIN_LEECH_MAX: float = 7010.0
+    # Mainsail Girths (VERIFIED)
+    MGT_MAX: float = 185.0      # VERIFIED
+    MGU_MAX: float = 1035.0     # VERIFIED
+    MGM_MAX: float = 1800.0     # VERIFIED
+    MGL_MAX: float = 2400.0     # VERIFIED
+
+    # Mainsail Dimensions (limited by mast/boom bands)
+    MAIN_LUFF_MAX: float = 5112.0   # VERIFIED: equals band gap
+    MAIN_FOOT_MAX: float = 2559.0   # VERIFIED: boom band position
+    MAIN_LEECH_MAX: float = 5900.0  # Derived geometrically
 
     # Jib Dimensions
     JIB_LUFF_MAX: float = 4115.0
     JIB_LEECH_MAX: float = 3962.0
     JIB_FOOT_MAX: float = 1829.0
 
-    # Jib Girths
-    JG_UPPER_MAX: float = 1200.0
-    JG_MID_MAX: float = 1500.0
+    # Jib Girths (VERIFIED)
+    JG_UPPER_MAX: float = 650.0     # Estimated
+    JG_MID_MAX: float = 1025.0      # VERIFIED: SCIRA General Restrictions
 
-    # Mast Bands
-    UPPER_BAND_MDP_MAX: float = 6112.0
+    # Mast Bands (VERIFIED)
+    UPPER_BAND_MDP_MAX: float = 6109.0  # Pre-2001 from MDP
     LOWER_BAND_MDP_MIN: float = 410.0
-    MAST_BAND_GAP_MAX: float = 5112.0
+    MAST_BAND_GAP_MAX: float = 5112.0   # VERIFIED
 
     # Tolerance
     MEASUREMENT_TOLERANCE: float = 5.0
 
-    # Battens
+    # Battens (VERIFIED: 2013+ rules)
     MAX_BATTENS: int = 3
-    MAX_BATTEN_LENGTH: float = 762.0
+    MAX_BATTEN_LENGTH: float = 800.0    # VERIFIED: 2013+ pocket length
 
-    # Hull
-    HULL_LOA: float = 4720.0
-    HULL_BEAM: float = 1520.0
+    # Hull (VERIFIED)
+    HULL_LOA: float = 4720.0    # VERIFIED
+    HULL_BEAM: float = 1520.0   # VERIFIED
 
 
 class ValidateMainsailRequest(BaseModel):

@@ -169,15 +169,27 @@ async def websocket_endpoint(websocket: WebSocket):
 async def handle_mainsail_update(websocket: WebSocket, params: dict):
     """Handle mainsail parameter update."""
     try:
+        # Debug: log received section params
+        print(f"[Mainsail] Received section_draft: {params.get('section_draft')}")
+        print(f"[Mainsail] Received section_draft_position: {params.get('section_draft_position')}")
+        print(f"[Mainsail] Received section_heights: {params.get('section_heights')}")
+
         # Parse and validate parameters
         main_params = MainsailParametersSchema(**params)
         twist = TwistDistribution(params.get("twist_distribution", "linear"))
 
-        # Generate mesh
+        # Debug: log parsed values
+        print(f"[Mainsail] Parsed section_draft: {main_params.section_draft}")
+        print(f"[Mainsail] Parsed section_heights: {main_params.section_heights}")
+
+        # Generate mesh with sheet angle for export consistency
+        sheet_angle = params.get("sheet_angle", 0.0)
+        print(f"[Mainsail] sheet_angle received: {sheet_angle}")
         result = generate_mainsail(
             params=main_params,
             num_sections=params.get("num_sections", 20),
             twist_distribution=twist,
+            sheet_angle=sheet_angle,
         )
 
         # Send mesh update
@@ -206,15 +218,27 @@ async def handle_mainsail_update(websocket: WebSocket, params: dict):
 async def handle_jib_update(websocket: WebSocket, params: dict):
     """Handle jib parameter update."""
     try:
+        # Debug: log received section params
+        print(f"[Jib] Received section_draft: {params.get('section_draft')}")
+        print(f"[Jib] Received section_draft_position: {params.get('section_draft_position')}")
+        print(f"[Jib] Received section_heights: {params.get('section_heights')}")
+
         # Parse and validate parameters
         jib_params = JibParametersSchema(**params)
         twist = TwistDistribution(params.get("twist_distribution", "linear"))
 
-        # Generate mesh
+        # Debug: log parsed values
+        print(f"[Jib] Parsed section_draft: {jib_params.section_draft}")
+        print(f"[Jib] Parsed section_heights: {jib_params.section_heights}")
+
+        # Generate mesh with sheet angle for export consistency
+        sheet_angle = params.get("sheet_angle", 0.0)
+        print(f"[Jib] sheet_angle received: {sheet_angle}")
         result = generate_jib(
             params=jib_params,
             num_sections=params.get("num_sections", 15),
             twist_distribution=twist,
+            sheet_angle=sheet_angle,
         )
 
         # Send mesh update

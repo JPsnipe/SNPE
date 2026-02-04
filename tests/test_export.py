@@ -74,10 +74,10 @@ class TestMeshGeneration:
 
         X, Y, Z = sail.get_mesh()
 
-        # 15 sections, 50 points per section
-        assert X.shape == (15, 50)
-        assert Y.shape == (15, 50)
-        assert Z.shape == (15, 50)
+        # 15 sections, 60 points per section
+        assert X.shape == (15, 60)
+        assert Y.shape == (15, 60)
+        assert Z.shape == (15, 60)
 
     def test_mesh_coordinates_valid(self):
         """Test mesh coordinates are in valid ranges."""

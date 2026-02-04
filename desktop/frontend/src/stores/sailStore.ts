@@ -8,6 +8,7 @@ import type {
   ValidationReport,
   SCIRAConstants,
   ColorMode,
+  RigMarkers,
 } from '../types';
 
 interface SailState {
@@ -20,6 +21,7 @@ interface SailState {
   // Generated meshes
   mainsailMesh: SailMeshResponse | null;
   jibMesh: SailMeshResponse | null;
+  rigMarkers: RigMarkers | null;
 
   // Validation
   mainsailValidation: ValidationReport | null;
@@ -53,6 +55,7 @@ interface SailState {
   setSelectedSail: (sail: 'mainsail' | 'jib' | 'rig') => void;
   setMainsailMesh: (mesh: SailMeshResponse) => void;
   setJibMesh: (mesh: SailMeshResponse) => void;
+  setRigMarkers: (markers: RigMarkers) => void;
   setMainsailValidation: (report: ValidationReport) => void;
   setJibValidation: (report: ValidationReport) => void;
   setSciraConstants: (constants: SCIRAConstants) => void;
@@ -71,9 +74,9 @@ interface SailState {
 }
 
 const defaultMainsail: MainsailParameters = {
-  luff_length: 6400,
-  foot_length: 2700,
-  leech_length: 7000,
+  luff_length: 5105,  // Maximized: max 5112 (band gap) - VERIFIED
+  foot_length: 2554,  // Maximized: max 2559 (boom band) - VERIFIED
+  leech_length: 5850, // Near max: max 5900 - VERIFIED
   camber_foot: 0.10,
   camber_head: 0.06,
   draft_position: 0.38,
@@ -88,9 +91,9 @@ const defaultMainsail: MainsailParameters = {
 };
 
 const defaultJib: JibParameters = {
-  luff_length: 4100,
-  leech_length: 3950,
-  foot_length: 1800,
+  luff_length: 4110, // Max 4115
+  leech_length: 3955, // Max 3962
+  foot_length: 1824, // Max 1829
   camber_foot: 0.12,
   camber_head: 0.08,
   draft_position: 0.35,
@@ -104,18 +107,18 @@ const defaultJib: JibParameters = {
 
 const defaultRig: RigParameters = {
   mast_rake: 0,
-  mast_deck_pivot: [0, 0, 0],
+  mast_deck_pivot: [0, 0, -150],
   mast_length: 6500,
   mast_diameter: 75,
-  // Forestay deck point: at stemhead fitting on bow
-  // LOA = 4720mm, mast from bow = 1900mm
-  // Stemhead fitting is ~50mm aft of actual bow tip
-  forestay_deck_point: [-1850, 0, 0],
-  // Hound position: per SCIRA, forestay attaches ~4500mm up the mast
+  // Forestay deck point: at bow sheer line (~450mm above waterline)
+  // Mast from bow VERIFIED: 1524mm (60"), forestay ~50mm forward
+  forestay_deck_point: [-1474, 0, 450],
+  // Hound position: per SCIRA, forestay attaches ~4500mm up from step
   forestay_mast_height: 4500,
-  // Black bands per SCIRA Rule 6
-  upper_band_height: 6112,  // Max mainsail hoist
-  lower_band_height: 1000,  // Boom band
+  // Black bands relative to mast step (Z = -150)
+  // VERIFIED: upper band 6109mm from MDP, gap 5112mm
+  upper_band_height: 5959,  // 6109 - 150 (step offset)
+  lower_band_height: 847,   // 997 - 150 (step offset)
 };
 
 export const useSailStore = create<SailState>((set) => ({
@@ -126,6 +129,7 @@ export const useSailStore = create<SailState>((set) => ({
   twistDistribution: 'linear',
   mainsailMesh: null,
   jibMesh: null,
+  rigMarkers: null,
   mainsailValidation: null,
   jibValidation: null,
   sciraConstants: null,
@@ -167,6 +171,8 @@ export const useSailStore = create<SailState>((set) => ({
 
   setJibMesh: (mesh) => set({ jibMesh: mesh }),
 
+  setRigMarkers: (markers) => set({ rigMarkers: markers }),
+
   setMainsailValidation: (report) => set({ mainsailValidation: report }),
 
   setJibValidation: (report) => set({ jibValidation: report }),
@@ -204,6 +210,7 @@ export const useSailStore = create<SailState>((set) => ({
       twistDistribution: 'linear',
       mainsailMesh: null,
       jibMesh: null,
+      rigMarkers: null,
       mainsailValidation: null,
       jibValidation: null,
     }),

@@ -3,7 +3,6 @@ Geometry API Routes - sail generation and mesh endpoints.
 """
 
 from fastapi import APIRouter, HTTPException, Query
-from typing import Optional
 
 from ..schemas.geometry import (
     MainsailParametersSchema,
@@ -40,31 +39,22 @@ async def create_mainsail(
     params: MainsailParametersSchema,
     num_sections: int = Query(default=20, ge=10, le=50),
     twist_distribution: TwistDistribution = TwistDistribution.LINEAR,
-    tack_x: float = 0.0,
-    tack_y: float = 0.0,
-    tack_z: float = 0.0,
-    head_x: Optional[float] = None,
-    head_y: Optional[float] = None,
-    head_z: Optional[float] = None,
     sheet_angle: float = 0.0,
 ):
     """
     Generate a mainsail mesh.
 
+    The mainsail luff (gratil) is positioned along the mast, from tack at
+    lower_band_height to head at upper position. Positioning is handled
+    internally using rig parameters.
+
     Returns Three.js-compatible BufferGeometry data with vertices,
     indices, normals, and UVs.
     """
-    tack_pos = (tack_x, tack_y, tack_z)
-    head_pos = None
-    if head_x is not None and head_y is not None and head_z is not None:
-        head_pos = (head_x, head_y, head_z)
-
     return generate_mainsail(
         params=params,
         num_sections=num_sections,
         twist_distribution=twist_distribution,
-        tack_pos=tack_pos,
-        head_pos=head_pos,
         sheet_angle=sheet_angle,
     )
 
@@ -74,30 +64,21 @@ async def create_jib(
     params: JibParametersSchema,
     num_sections: int = Query(default=15, ge=10, le=50),
     twist_distribution: TwistDistribution = TwistDistribution.LINEAR,
-    tack_x: float = 0.0,
-    tack_y: float = 0.0,
-    tack_z: float = 0.0,
-    head_x: Optional[float] = None,
-    head_y: Optional[float] = None,
-    head_z: Optional[float] = None,
     sheet_angle: float = 0.0,
 ):
     """
     Generate a jib mesh.
 
+    The jib luff (gratil) is constrained to lie exactly on the forestay line,
+    from tack at forestay_deck_point (bow stemhead) to head at the hound
+    (forestay mast attachment). Positioning is handled internally.
+
     Returns Three.js-compatible BufferGeometry data.
     """
-    tack_pos = (tack_x, tack_y, tack_z)
-    head_pos = None
-    if head_x is not None and head_y is not None and head_z is not None:
-        head_pos = (head_x, head_y, head_z)
-
     return generate_jib(
         params=params,
         num_sections=num_sections,
         twist_distribution=twist_distribution,
-        tack_pos=tack_pos,
-        head_pos=head_pos,
         sheet_angle=sheet_angle,
     )
 
@@ -303,6 +284,31 @@ PRESETS = {
             max_twist=4.0,
         ),
         twist_distribution=TwistDistribution.LINEAR,
+    ),
+    "scira_max": PresetConfig(
+        name="SCIRA Max Area",
+        description="Legal maximums (official 2025)",
+        mainsail=MainsailParametersSchema(
+            luff_length=5105,   # Band gap max 5112
+            foot_length=2738,   # Boom band max 2743
+            leech_length=5900,  # Realistic roach limit
+            camber_foot=0.12,
+            camber_head=0.08,
+            draft_position=0.40,
+            max_twist=12.0,
+            roach=0.0,          # Built into rule-driven spline
+        ),
+        jib=JibParametersSchema(
+            luff_length=4110,   # Max 4115
+            leech_length=3800,  # Realistic
+            foot_length=1950,   # 1956 Limit
+            camber_foot=0.14,
+            camber_head=0.09,
+            draft_position=0.38,
+            max_twist=6.0,
+            leech_hollow=0.0,   # Built into rule-driven spline
+        ),
+        twist_distribution=TwistDistribution.QUADRATIC,
     ),
 }
 

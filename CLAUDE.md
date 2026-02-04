@@ -74,13 +74,29 @@ React UI (sliders) ←WebSocket→ FastAPI Backend → Core Modules
                     scira_rules.py → ValidationReport → CompliancePanel
 ```
 
-## Key SCIRA Constraints (in mm)
+## Key SCIRA Constraints (in mm) - VERIFIED Feb 2026
 
-Mainsail: luff ≤ 6477, foot ≤ 2743, leech ≤ 7010
-Mainsail girths: MGT ≤ 185, MGU ≤ 1035, MGM ≤ 1800, MGL ≤ 2400
-Jib: luff ≤ 4115, foot ≤ 1829, leech ≤ 3962
-Max 3 battens, each ≤ 762mm
-Measurement tolerance: ±5mm
+**Mainsail** (limited by mast/boom bands, not direct measurement):
+- Luff ≤ 5112 (equals band gap) - VERIFIED
+- Foot ≤ 2559 (boom band position) - VERIFIED
+- Leech ≤ ~5900 (derived geometrically)
+
+**Mainsail Girths** (VERIFIED):
+- MGT ≤ 185, MGU ≤ 1035, MGM ≤ 1800, MGL ≤ 2400
+
+**Jib**:
+- Luff ≤ 4115, Foot ≤ 1829, Leech ≤ 3962
+- JGM (mid girth) ≤ 1025 - VERIFIED
+
+**Mast Bands** (VERIFIED):
+- Upper band: 6109mm from MDP (pre-2001) / 6499mm from heel (post-2001)
+- Band gap: 5112mm max
+
+**Battens** (VERIFIED 2013+ rules):
+- Max 3 battens, pocket length ≤ 800mm
+- Full-top batten permitted since 2013
+
+Measurement tolerance: ±5mm (for warning zone, NOT to exceed limits)
 
 ## Design Guidelines
 

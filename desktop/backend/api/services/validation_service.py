@@ -37,12 +37,17 @@ from .geometry_service import sail_store, schema_to_rig_params
 
 def violation_to_schema(v: RuleViolation) -> RuleViolationSchema:
     """Convert RuleViolation dataclass to Pydantic schema."""
+    severity_map = {
+        SCIRASeverity.ERROR: Severity.ERROR,
+        SCIRASeverity.WARNING: Severity.WARNING,
+        SCIRASeverity.OPTIMIZATION: Severity.OPTIMIZATION
+    }
     return RuleViolationSchema(
         rule_id=v.rule_id,
         description=v.description,
         measured_value=v.measured_value,
         max_allowed=v.max_allowed,
-        severity=Severity.ERROR if v.severity == SCIRASeverity.ERROR else Severity.WARNING,
+        severity=severity_map.get(v.severity, Severity.WARNING),
         margin=v.margin,
     )
 

@@ -74,6 +74,19 @@ export interface SailMeshResponse {
   girths: Record<string, number>;
 }
 
+export interface RigMarkers {
+  mainsail_tack: [number, number, number];
+  mainsail_head: [number, number, number];
+  jib_tack: [number, number, number];
+  jib_head: [number, number, number];
+  upper_band: [number, number, number];
+  lower_band: [number, number, number];
+  // Forestay geometry for jib rotation axis
+  forestay_deck: [number, number, number];
+  forestay_hound: [number, number, number];
+  forestay_unit: [number, number, number];
+}
+
 export interface RigMeshResponse {
   mainsail: SailMeshResponse;
   jib: SailMeshResponse;
@@ -81,9 +94,10 @@ export interface RigMeshResponse {
   forestay_line: number[][];
   upper_band_ring: number[][];
   lower_band_ring: number[][];
+  markers: RigMarkers;
 }
 
-export type Severity = 'ERROR' | 'WARNING';
+export type Severity = 'ERROR' | 'WARNING' | 'OPTIMIZATION';
 
 export interface RuleViolation {
   rule_id: string;

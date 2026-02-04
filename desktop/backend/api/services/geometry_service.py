@@ -42,14 +42,22 @@ class SailStore:
     def __init__(self):
         self._sails: Dict[str, SailLoft | JibLoft] = {}
         self._params: Dict[str, MainsailParameters | JibParameters] = {}
+        self._sheet_angles: Dict[str, float] = {}  # Store trim angles
+        self._is_jib: Dict[str, bool] = {}  # Store sail type
         self._rigs: Dict[str, Rig] = {}
+        self._current_rig_params: RigParameters = RigParameters()
 
     def store_sail(self, sail: SailLoft | JibLoft,
-                   params: MainsailParameters | JibParameters) -> str:
+                   params: MainsailParameters | JibParameters,
+                   sheet_angle: float = 0.0,
+                   is_jib: bool = False) -> str:
         """Store a generated sail and return its ID."""
         sail_id = str(uuid.uuid4())[:8]
         self._sails[sail_id] = sail
         self._params[sail_id] = params
+        self._sheet_angles[sail_id] = sheet_angle
+        self._is_jib[sail_id] = is_jib
+        print(f"[Store] Saved sail {sail_id}: sheet_angle={sheet_angle}, is_jib={is_jib}")
         return sail_id
 
     def get_sail(self, sail_id: str) -> Optional[SailLoft | JibLoft]:
@@ -57,6 +65,17 @@ class SailStore:
 
     def get_params(self, sail_id: str) -> Optional[MainsailParameters | JibParameters]:
         return self._params.get(sail_id)
+
+    def get_sheet_angle(self, sail_id: str) -> float:
+        return self._sheet_angles.get(sail_id, 0.0)
+
+    def get_is_jib(self, sail_id: str) -> bool:
+        return self._is_jib.get(sail_id, False)
+
+    def update_sheet_angle(self, sail_id: str, sheet_angle: float) -> None:
+        """Update the sheet angle for a stored sail."""
+        if sail_id in self._sails:
+            self._sheet_angles[sail_id] = sheet_angle
 
     def store_rig(self, rig: Rig) -> str:
         rig_id = str(uuid.uuid4())[:8]
@@ -385,29 +404,33 @@ def generate_mainsail(
     params: MainsailParametersSchema,
     num_sections: int = 20,
     twist_distribution: TwistDistribution = TwistDistribution.LINEAR,
-    tack_pos: Tuple[float, float, float] = (0, 0, 0),
-    head_pos: Optional[Tuple[float, float, float]] = None,
     sheet_angle: float = 0.0,
 ) -> SailMeshResponse:
-    """Generate mainsail mesh and store it."""
+    """Generate mainsail mesh using full rig context to ensure correct attachment."""
 
     # Convert schema to dataclass
     main_params = schema_to_mainsail_params(params)
 
+    # Use cached rig params or default
+    rig_p = sail_store._current_rig_params
+    
     # Create loft
     sail = SailLoft(main_params)
     sail.generate_sections(num_sections)
     sail.apply_twist_distribution(twist_distribution.value)
 
-    # Get mesh
-    X, Y, Z = sail.get_mesh(tack_pos=tack_pos, head_pos=head_pos, sheet_angle=sheet_angle)
+    # Use Rig logic for consistent transformation
+    # NOTE: sheet_angle=0 for visualization (frontend handles rotation)
+    # The sheet_angle is stored separately for export only
+    rig = Rig(rig_p, mainsail=sail, jib=None)
+    X, Y, Z = rig.transform_sail_to_global(sail, is_jib=False, sheet_angle=0.0)
 
     # Convert to Three.js format with color attributes
     mesh_data = mesh_arrays_to_threejs_with_colors(X, Y, Z, sail)
 
-    # Get curves
-    luff_curve = sail.get_luff_curve().tolist()
-    leech_curve = sail.get_leech_curve().tolist()
+    # Get curves from global mesh
+    luff_curve = np.column_stack([X[:, 0], Y[:, 0], Z[:, 0]]).tolist()
+    leech_curve = np.column_stack([X[:, -1], Y[:, -1], Z[:, -1]]).tolist()
 
     # Calculate girths
     girths = {
@@ -417,8 +440,8 @@ def generate_mainsail(
         "MGL": sail.get_girth_at_height(0.25),   # 3/4 from head
     }
 
-    # Store sail
-    sail_id = sail_store.store_sail(sail, main_params)
+    # Store sail with sheet angle for export
+    sail_id = sail_store.store_sail(sail, main_params, sheet_angle=sheet_angle, is_jib=False)
 
     return SailMeshResponse(
         sail_id=sail_id,
@@ -435,38 +458,36 @@ def generate_jib(
     params: JibParametersSchema,
     num_sections: int = 15,
     twist_distribution: TwistDistribution = TwistDistribution.LINEAR,
-    tack_pos: Tuple[float, float, float] = (0, 0, 0),
-    head_pos: Optional[Tuple[float, float, float]] = None,
     sheet_angle: float = 0.0,
 ) -> SailMeshResponse:
-    """Generate jib mesh and store it."""
+    """Generate jib mesh using full rig context to ensure correct attachment."""
 
     # Convert schema to dataclass
     jib_params = schema_to_jib_params(params)
-
+    
+    # Use cached rig params or default
+    rig_p = sail_store._current_rig_params
+    
     # Create loft
     sail = JibLoft(jib_params)
     sail.generate_sections(num_sections)
     sail.apply_twist_distribution(twist_distribution.value)
 
-    # Get mesh
-    X, Y, Z = sail.get_mesh(tack_pos=tack_pos, head_pos=head_pos, sheet_angle=sheet_angle)
+    # Use Rig logic for consistent transformation
+    # NOTE: sheet_angle=0 for visualization (frontend handles rotation)
+    # The sheet_angle is stored separately for export only
+    rig = Rig(rig_p, mainsail=None, jib=sail)
+    X, Y, Z = rig.transform_sail_to_global(sail, is_jib=True, sheet_angle=0.0)
 
     # Convert to Three.js format with color attributes
     mesh_data = mesh_arrays_to_threejs_with_colors(X, Y, Z, sail)
 
-    # Get curves
-    luff_curve = sail.get_luff_curve().tolist()
-    leech_curve = sail.get_leech_curve().tolist()
-
-    # Calculate girths
-    girths = {
-        "JGU": sail.get_girth_at_height(0.75),
-        "JGM": sail.get_girth_at_height(0.50),
-    }
-
-    # Store sail
-    sail_id = sail_store.store_sail(sail, jib_params)
+    # Get curves from global mesh
+    luff_curve = np.column_stack([X[:, 0], Y[:, 0], Z[:, 0]]).tolist()
+    leech_curve = np.column_stack([X[:, -1], Y[:, -1], Z[:, -1]]).tolist()
+    
+    # Store sail with sheet angle for export
+    sail_id = sail_store.store_sail(sail, jib_params, sheet_angle=sheet_angle, is_jib=True)
 
     return SailMeshResponse(
         sail_id=sail_id,
@@ -475,7 +496,10 @@ def generate_jib(
         luff_curve=luff_curve,
         leech_curve=leech_curve,
         sections_count=num_sections,
-        girths=girths,
+        girths={
+            "JGU": sail.get_girth_at_height(0.75),
+            "JGM": sail.get_girth_at_height(0.50),
+        },
     )
 
 
@@ -493,6 +517,9 @@ def generate_rig(
     main_p = schema_to_mainsail_params(main_params)
     jib_p = schema_to_jib_params(jib_params)
     rig_p = schema_to_rig_params(rig_params)
+
+    # Cache rig params for individual updates
+    sail_store._current_rig_params = rig_p
 
     # Create sails
     mainsail = SailLoft(main_p)
@@ -528,8 +555,8 @@ def generate_rig(
         sail_id=main_id,
         sail_type="mainsail",
         mesh=main_mesh,
-        luff_curve=mainsail.get_luff_curve().tolist(),
-        leech_curve=mainsail.get_leech_curve().tolist(),
+        luff_curve=np.column_stack([main_X[:, 0], main_Y[:, 0], main_Z[:, 0]]).tolist(),
+        leech_curve=np.column_stack([main_X[:, -1], main_Y[:, -1], main_Z[:, -1]]).tolist(),
         sections_count=main_sections,
         girths={
             "MGT": mainsail.get_girth_at_height(1.0),
@@ -543,14 +570,17 @@ def generate_rig(
         sail_id=jib_id,
         sail_type="jib",
         mesh=jib_mesh,
-        luff_curve=jib.get_luff_curve().tolist(),
-        leech_curve=jib.get_leech_curve().tolist(),
+        luff_curve=np.column_stack([jib_X[:, 0], jib_Y[:, 0], jib_Z[:, 0]]).tolist(),
+        leech_curve=np.column_stack([jib_X[:, -1], jib_Y[:, -1], jib_Z[:, -1]]).tolist(),
         sections_count=jib_sections,
         girths={
             "JGU": jib.get_girth_at_height(0.75),
             "JGM": jib.get_girth_at_height(0.50),
         },
     )
+
+    # Get marker positions (single source of truth for anchor points)
+    markers = rig.get_marker_positions()
 
     return RigMeshResponse(
         mainsail=main_response,
@@ -559,6 +589,7 @@ def generate_rig(
         forestay_line=forestay_line,
         upper_band_ring=upper_ring.tolist(),
         lower_band_ring=lower_ring.tolist(),
+        markers=markers,
     )
 
 

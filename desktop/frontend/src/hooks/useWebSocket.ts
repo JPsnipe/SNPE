@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { useSailStore } from '../stores/sailStore';
-import type { WSMessage, SailMeshResponse, ValidationReport, SCIRAConstants } from '../types';
+import type { WSMessage, SailMeshResponse, ValidationReport, SCIRAConstants, RigMarkers } from '../types';
 
 const WS_URL = 'ws://127.0.0.1:8765/ws';
 const RECONNECT_DELAY = 2000;
@@ -14,6 +14,7 @@ export function useWebSocket() {
   const {
     setMainsailMesh,
     setJibMesh,
+    setRigMarkers,
     setMainsailValidation,
     setJibValidation,
     setSciraConstants,
@@ -89,9 +90,16 @@ export function useWebSocket() {
         break;
 
       case 'rig_update':
-        const rigData = message.data as { mainsail: SailMeshResponse; jib: SailMeshResponse };
+        const rigData = message.data as {
+          mainsail: SailMeshResponse;
+          jib: SailMeshResponse;
+          markers?: RigMarkers;
+        };
         setMainsailMesh(rigData.mainsail);
         setJibMesh(rigData.jib);
+        if (rigData.markers) {
+          setRigMarkers(rigData.markers);
+        }
         break;
 
       case 'validation':
@@ -127,7 +135,7 @@ export function useWebSocket() {
       default:
         console.log('Unknown message type:', message.type);
     }
-  }, [setMainsailMesh, setJibMesh, setMainsailValidation, setJibValidation, setSciraConstants, setError, setLoading]);
+  }, [setMainsailMesh, setJibMesh, setRigMarkers, setMainsailValidation, setJibValidation, setSciraConstants, setError, setLoading]);
 
   const send = useCallback((message: WSMessage) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -149,18 +157,41 @@ export function useWebSocket() {
   }, [send, setLoading]);
 
   const updateMainsail = useCallback((params: Record<string, unknown>) => {
+    // Include sheet_angle from store for export consistency
+    const { mainsailSheetAngle } = useSailStore.getState();
     sendDebounced({
       type: 'update_mainsail',
-      params,
+      params: { ...params, sheet_angle: mainsailSheetAngle },
     });
   }, [sendDebounced]);
 
   const updateJib = useCallback((params: Record<string, unknown>) => {
+    // Include sheet_angle from store for export consistency
+    const { jibSheetAngle } = useSailStore.getState();
     sendDebounced({
       type: 'update_jib',
-      params,
+      params: { ...params, sheet_angle: jibSheetAngle },
     });
   }, [sendDebounced]);
+
+  // Update trim: send immediately (not debounced) to ensure it's saved
+  const updateMainsailTrim = useCallback((sheetAngle: number) => {
+    const { mainsail, twistDistribution } = useSailStore.getState();
+    console.log('[WS] Sending mainsail trim:', sheetAngle);
+    send({
+      type: 'update_mainsail',
+      params: { ...mainsail, twist_distribution: twistDistribution, sheet_angle: sheetAngle },
+    });
+  }, [send]);
+
+  const updateJibTrim = useCallback((sheetAngle: number) => {
+    const { jib, twistDistribution } = useSailStore.getState();
+    console.log('[WS] Sending jib trim:', sheetAngle);
+    send({
+      type: 'update_jib',
+      params: { ...jib, twist_distribution: twistDistribution, sheet_angle: sheetAngle },
+    });
+  }, [send]);
 
   const updateRig = useCallback((params: Record<string, unknown>) => {
     sendDebounced({
@@ -190,6 +221,8 @@ export function useWebSocket() {
     updateMainsail,
     updateJib,
     updateRig,
+    updateMainsailTrim,
+    updateJibTrim,
     isConnected: useSailStore((state) => state.isConnected),
   };
 }

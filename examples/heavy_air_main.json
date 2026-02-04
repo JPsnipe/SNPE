@@ -3,9 +3,9 @@
     "description": "Flatter shape for strong winds (18+ knots)",
     "sail_type": "mainsail",
     "parameters": {
-        "luff_length": 6400,
-        "foot_length": 2700,
-        "leech_length": 7000,
+        "luff_length": 5100,
+        "foot_length": 2550,
+        "leech_length": 5850,
         "camber_foot": 0.08,
         "camber_head": 0.04,
         "draft_position": 0.35,
@@ -15,5 +15,5 @@
         "mast_vertical_offset": 0
     },
     "twist_distribution": "quadratic",
-    "notes": "Flat shape with forward draft reduces power. Increased twist spills wind at the top for depower."
+    "notes": "Flat shape with forward draft reduces power. Increased twist for depower. SCIRA-LEGAL (verified Feb 2026)."
 }

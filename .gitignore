@@ -1,4 +1,3 @@
-
 # Python
 __pycache__/
 *.py[cod]
@@ -14,7 +13,17 @@ artifacts/
 
 # Node
 node_modules/
+**/node_modules/
 dist/
+dist-electron/
+out/
+build/
+*.exe
+
+# System
 .DS_Store
 Thumbs.db
 nul
+
+# Claude UI Cache
+.claude/

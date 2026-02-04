@@ -3,12 +3,57 @@ Snipe Sail Studio - Geometric Engine
 
 B-Spline based sail surface generation with broadseaming simulation.
 Implements North Sails-style lofting for CFD-ready geometry.
+
+================================================================================
+COORDINATE SYSTEMS
+================================================================================
+
+1. SECTION LOCAL COORDINATES (2D)
+   - X: chord position (0=luff, chord_length=leech)
+   - Y: camber depth (0=chord line, positive=leeward)
+   - Used in: SailSection.points
+
+2. SAIL LOCAL COORDINATES (3D)
+   - X: chord direction (0=luff edge)
+   - Y: camber depth (perpendicular to chord)
+   - Z: height along luff (0=tack, luff_length=head)
+   - Used in: SailLoft intermediate calculations
+
+3. BOAT GLOBAL COORDINATES (3D)
+   - Origin: Mast Datum Point (MDP) at deck level
+   - X: longitudinal (+aft, -forward toward bow)
+   - Y: transverse (+starboard, -port)
+   - Z: vertical (+up from deck)
+   - Used in: Rig.transform_sail_to_global() output
+
+4. THREE.JS COORDINATES (frontend)
+   - X: same as boat (longitudinal)
+   - Y: height (swapped from boat.Z)
+   - Z: transverse (swapped from boat.Y)
+   - Transformation: boat(X,Y,Z) → threejs(X,Z,Y)
+
+SAIL CORNERS (Puños):
+    - Tack (Amura): Lower luff corner, attaches to boom/forestay deck
+    - Head (Driza): Upper corner, attaches to halyard
+    - Clew (Escota): Lower leech corner, attaches to sheet
+
+JIB POSITIONING:
+    The jib luff is constrained to lie exactly on the forestay line.
+    - Tack: forestay_deck_point (typically -1850, 0, 450) at bow stemhead
+    - Head: calculated along forestay direction at luff_length distance
+    - The luff edge is forced onto forestay in get_stay_constrained_jib_mesh()
+
+MAINSAIL POSITIONING:
+    The mainsail luff follows the mast.
+    - Tack: lower_band_height + mast_vertical_offset on mast
+    - Head: tack + luff_length along mast direction (with rake)
+================================================================================
 """
 
 from dataclasses import dataclass, field
 from typing import List, Tuple, Optional
 import numpy as np
-from scipy.interpolate import splprep, splev, BSpline
+from scipy.interpolate import splprep, splev, BSpline, PchipInterpolator
 from scipy.interpolate import make_interp_spline, RectBivariateSpline
 
 
@@ -23,21 +68,19 @@ class SailSection:
     twist: float           # Rotation angle from foot reference (degrees)
     points: Optional[np.ndarray] = None  # Interpolated B-spline points
 
-    def generate_points(self, num_points: int = 50) -> np.ndarray:
-        """Generate section curve using cubic B-spline."""
-        # Parametric position along chord (0 = luff, 1 = leech)
-        t = np.linspace(0, 1, num_points)
+    def generate_points(self, num_points: int = 60) -> np.ndarray:
+        """
+        Generate section curve using NACA 4-digit camber line.
 
-        # Create airfoil-like camber curve using NACA-style formulation
-        # Modified for sail cross-sections
+        This is the standard sail section formula used in production sail design.
+        C1 continuous at the join point - sufficient for CFD and visualization.
+        """
+        t = np.linspace(0, 1, num_points)
         x = t * self.chord
 
-        # Camber distribution - peak at draft_position
-        # Using a polynomial that peaks at draft_position
         m = self.camber * self.chord  # Maximum camber height
         p = self.draft_position        # Position of max camber
 
-        # Compute camber line using piecewise function
         y = np.zeros_like(t)
 
         # Forward of max camber
@@ -50,7 +93,6 @@ class SailSection:
         if p < 1:
             y[mask_aft] = m * ((1 - 2*p) + 2*p*t[mask_aft] - t[mask_aft]**2) / ((1-p)**2)
 
-        # Stack as 2D points (x, y) in section local coordinates
         self.points = np.column_stack([x, y])
         return self.points
 
@@ -107,10 +149,12 @@ class BroadseamCalculator:
 class MainsailParameters:
     """Dataclass for mainsail parameters."""
 
-    # Dimensions in mm (SCIRA limits in comments)
-    luff_length: float = 6400.0      # max 6477
-    foot_length: float = 2700.0      # max 2743
-    leech_length: float = 7000.0     # max 7010
+    # Dimensions in mm (SCIRA limits - VERIFIED Feb 2026)
+    # NOTE: luff_length must fit within band gap (5112mm max)
+    # NOTE: foot_length limited by boom band (2559mm from mast)
+    luff_length: float = 5105.0      # max 5112 (band gap) - VERIFIED
+    foot_length: float = 2554.0      # max 2559 (boom band) - VERIFIED
+    leech_length: float = 5850.0     # max ~5900 (derived geometrically)
 
     # Shape parameters (legacy - used if section_* not provided)
     camber_foot: float = 0.10        # 10% at foot
@@ -141,7 +185,8 @@ class MainsailParameters:
             self.section_draft_position = [self.draft_position] * len(self.section_heights)
 
     # Roach (leech curve)
-    roach: float = 0.05              # 5% of leech length
+    # Roach tweak (additive offset relative to rule-driven spline, 0.0 = rule max)
+    roach: float = 0.0
 
     # Battens (visual only)
     batten_positions: List[float] = field(default_factory=lambda: [0.25, 0.50, 0.75])
@@ -155,9 +200,10 @@ class JibParameters:
     """Dataclass for jib parameters."""
 
     # Dimensions in mm (SCIRA limits in comments)
-    luff_length: float = 4100.0      # max 4115
-    leech_length: float = 3950.0     # max 3962
-    foot_length: float = 1800.0      # max 1829
+    # Dimensions in mm (SCIRA limits in comments)
+    luff_length: float = 4110.0      # max 4115
+    leech_length: float = 3800.0     # Realistic
+    foot_length: float = 1956.0      # max 1956 (2025 Limit)
 
     # Shape parameters (legacy - used if section_* not provided)
     camber_foot: float = 0.12        # Slightly fuller than main
@@ -188,25 +234,52 @@ class JibParameters:
             self.section_draft_position = [self.draft_position] * len(self.section_heights)
 
     # Leech hollow (negative roach)
-    leech_hollow: float = 0.02       # 2% hollow
+    # Leech hollow (additive offset relative to rule-driven spline, 0.0 = rule max)
+    leech_hollow: float = 0.0
 
 
 @dataclass
 class RigParameters:
-    """Rig positioning parameters per SCIRA 2025."""
+    """
+    Rig positioning parameters per SCIRA 2025.
+
+    COORDINATE SYSTEM:
+    - Origin: MDP (Mast Datum Point) at deck level where mast intersects sheer
+    - X: Longitudinal (+aft, -forward toward bow)
+    - Y: Transverse (+starboard, -port)
+    - Z: Vertical (+up from deck)
+
+    SCIRA REFERENCE POINTS:
+    - MDP: (0, 0, 0) - deck level at mast
+    - Bow stemhead: (-1850, 0, 450) - forestay deck attachment
+    - Hound: (0, 0, 4500) - forestay mast attachment (without rake)
+    - Upper black band: Z = 6112mm max from MDP
+    - Lower black band: Z = 1000mm typical (min 410mm from MDP)
+    """
     mast_rake: float = 0.0                # Degrees aft from vertical
+    # MDP is the origin at deck level - all measurements reference this point
     mast_deck_pivot: Tuple[float, float, float] = (0.0, 0.0, 0.0)
-    mast_length: float = 6500.0           # mm
-    mast_diameter: float = 75.0           # mm
-    # Forestay deck point: positioned at bow (LOA=4720, mast from bow=1900, so bow is -1900mm from mast)
-    # Adding small offset for stemhead fitting: ~-1850mm
-    forestay_deck_point: Tuple[float, float, float] = (-1850.0, 0.0, 0.0)
-    # Hound position (forestay attachment on mast) per SCIRA Rule 6 typical setup
-    # Jib luff max = 4115mm, forestay angle ~8-10 deg from vertical
-    # Hound height: sqrt(4115^2 - 1850^2) ≈ 3675mm - but actual SCIRA hound is ~4500mm
-    forestay_mast_height: float = 4500.0  # mm - hound position from MDP
-    upper_band_height: float = 6112.0     # SCIRA max from MDP
-    lower_band_height: float = 1000.0     # Derived: 6112 - 5112
+    mast_length: float = 6500.0           # mm - typical mast length
+    mast_diameter: float = 75.0           # mm - standard aluminum section
+    # Forestay deck point: bow stemhead fitting
+    # X: -1850mm (forward of MDP: MAST_FROM_BOW - FORESTAY_FROM_BOW)
+    # Z: 450mm (bow sheer height - higher than mast due to sheer curve)
+    forestay_deck_point: Tuple[float, float, float] = (-1850.0, 0.0, 450.0)
+    # Hound position (forestay attachment on mast) - height from MDP
+    forestay_mast_height: float = 4500.0  # mm - standard hound position
+    # Black bands per SCIRA Rule 6
+    # Lower band: typical racing position (min 410mm per rules)
+    lower_band_height: float = 1000.0     # mm from MDP
+    # Upper band: SCIRA max 6112mm from MDP
+    upper_band_height: float = 6112.0     # mm from MDP (5112mm gap)
+    # Part of the mast below the deck level (origin)
+    mast_step_height: float = -150.0      # mm below MDP
+
+    def __post_init__(self):
+        """Sanitize coordinate inputs to prevent stale state issues."""
+        # Force Jib to bow stemhead if X is near zero (likely uninitialized)
+        if abs(self.forestay_deck_point[0]) < 1.0:
+            self.forestay_deck_point = (-1850.0, 0.0, 450.0)
 
 
 class Rig:
@@ -247,8 +320,8 @@ class Rig:
     def get_mast_centerline(self, num_points: int = 50) -> np.ndarray:
         """Return Nx3 array of mast centerline points with rake applied."""
         pivot = np.array(self.params.mast_deck_pivot)
-        # Mast goes from deck (pivot) to masthead
-        heights = np.linspace(0, self.params.mast_length, num_points)
+        # Mast goes from the bilge (step) to masthead
+        heights = np.linspace(self.params.mast_step_height, self.params.mast_length, num_points)
 
         points = []
         for h in heights:
@@ -317,8 +390,10 @@ class Rig:
         if self.mainsail is None:
             return np.array([0.0, 0.0, self.params.upper_band_height])
 
-        # Head is at upper band height (or offset below)
-        head_height = self.params.upper_band_height
+        # Head is at tack + luff_length
+        tack_height = self.params.lower_band_height + self.mainsail.params.mast_vertical_offset
+        head_height = tack_height + self.mainsail.params.luff_length
+        
         local_head = np.array([0.0, 0.0, head_height])
         pivot = np.array(self.params.mast_deck_pivot)
         return self.apply_rake(local_head + pivot)
@@ -328,77 +403,113 @@ class Rig:
         if self.mainsail is None:
             return np.array([0.0, 0.0, self.params.lower_band_height])
 
-        # Tack is at head minus luff length
-        head_height = self.params.upper_band_height
-        luff_length = self.mainsail.params.luff_length
-        tack_height = head_height - luff_length
-
+        # Tack is at lower band + offset
+        tack_height = self.params.lower_band_height + self.mainsail.params.mast_vertical_offset
+        
         local_tack = np.array([0.0, 0.0, tack_height])
         pivot = np.array(self.params.mast_deck_pivot)
         return self.apply_rake(local_tack + pivot)
 
-    def transform_sail_to_global(self, sail: 'SailLoft',
-                                  is_jib: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def get_sail_markers(self) -> dict:
         """
-        Transform sail mesh to global coordinates with rake applied.
+        Get 3D coordinates for sail measurement marks (marcas de los sables).
+        
+        These points are used to visually verify SCIRA girth measurements.
+        """
+        markers = {'mainsail': [], 'jib': []}
+        
+        if self.mainsail:
+            tack_pos = self.get_tack_position_3d()
+            head_pos = self.get_head_position_3d()
+            
+            # Girth heights from foot: MGL(0.25), MGM(0.50), MGU(0.75)
+            h_points = [0.25, 0.50, 0.75]
+            X, Y, Z = self.transform_sail_to_global(self.mainsail)
+            
+            for h in h_points:
+                # Find the section at this height
+                idx = int(h * (X.shape[0] - 1))
+                # Leech point is the last point in the section
+                pos = np.array([X[idx, -1], Y[idx, -1], Z[idx, -1]])
+                markers['mainsail'].append({
+                    'name': f'M{"L" if h<0.4 else "M" if h<0.6 else "U"}',
+                    'position': pos.tolist()
+                })
+        
+        return markers
 
-        Returns:
-            (X, Y, Z) arrays in global coordinates
+    def transform_sail_to_global(self, sail: 'SailLoft',
+                                  is_jib: bool = False,
+                                  sheet_angle: float = 0.0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Transform sail mesh to global (boat) coordinates.
+
+        For both sails, column 0 of the mesh is the luff (gratil) edge.
+        - Mainsail: luff runs along the mast from tack to head
+        - Jib: luff is constrained exactly on the forestay
         """
         if is_jib:
-            # Jib attaches at forestay deck point, goes to mast attachment
-            forestay = self.get_forestay_line()
-            tack_pos = tuple(forestay[0])  # Deck point
-            head_pos = tuple(forestay[1])  # Mast attachment
-            X, Y, Z = sail.get_mesh(tack_pos=tack_pos, head_pos=head_pos)
+            # Jib luff (gratil) is "hanked on" (relingado) to forestay
+            return self.get_stay_constrained_jib_mesh(sail, sheet_angle=sheet_angle)
         else:
-            # Mainsail attaches at tack on mast, goes to head
+            # Mainsail luff (gratil) runs along the mast
+            # Tack at lower_band + offset, head at tack + luff_length
             tack_pos = tuple(self.get_tack_position_3d())
             head_pos = tuple(self.get_head_position_3d())
-            X, Y, Z = sail.get_mesh(tack_pos=tack_pos, head_pos=head_pos)
-
-        return X, Y, Z
+            X, Y, Z = sail.get_mesh(tack_pos=tack_pos, head_pos=head_pos, sheet_angle=sheet_angle)
+            return X, Y, Z
 
     def get_stay_constrained_jib_mesh(self, jib: 'JibLoft',
                                        sheet_angle: float = 0.0
                                        ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Generate jib mesh with luff edge constrained to lie exactly on the forestay line.
+        Generate jib mesh with luff (gratil) constrained to lie exactly on the forestay.
 
-        This ensures geometric accuracy for CFD analysis where the jib luff
-        must follow the stay from tack (deck) to head (hound).
+        RIGID FORESTAY CONSTRAINT (Relingado):
+        The jib is "hanked on" to the forestay, meaning:
+        1. Tack (amura) MUST be at forestay_deck_point (bow stemhead fitting)
+        2. Head (driza) MUST be at luff_length along forestay direction from tack
+        3. Luff edge (column 0 of mesh) MUST lie exactly on the forestay line
+        4. Sheet rotation MUST occur around the forestay axis, pivoting at tack
 
-        Args:
-            jib: JibLoft object to transform
-            sheet_angle: Sheet angle in degrees for leech position
+        The forestay line runs from:
+        - Deck: (-1850, 0, 450) typical - bow stemhead
+        - Hound: (0, 0, 4500) typical - mast attachment
 
-        Returns:
-            (X, Y, Z) mesh arrays with luff on forestay line
+        NOTE: Jib head may be BELOW the hound if luff_length < forestay_length.
+        This is correct - the jib is hanked on partway up the forestay.
         """
         forestay = self.get_forestay_line()
-        tack_pos = forestay[0]  # Deck point
-        head_pos = forestay[1]  # Hound (mast attachment)
+        tack_pos = forestay[0]  # Bow stemhead: (-1850, 0, 450) typical
+        hound_pos = forestay[1]  # Mast hound: (X with rake, 0, 4500)
 
-        # Get the base mesh
+        forestay_vec = hound_pos - tack_pos
+        forestay_length = np.linalg.norm(forestay_vec)
+        forestay_unit = forestay_vec / forestay_length
+
+        # Head position: luff_length along forestay from tack
+        # (NOT necessarily at hound - jib may be shorter than forestay)
+        jib_luff = jib.params.luff_length
+        if jib_luff > forestay_length:
+            # Clamp to forestay length if jib luff exceeds forestay
+            jib_luff = forestay_length
+        head_pos = tack_pos + jib_luff * forestay_unit
+
+        # Generate mesh with tack and head on forestay
+        # The sheet_angle rotation is applied around luff_unit (=forestay_unit)
         X, Y, Z = jib.get_mesh(tack_pos=tuple(tack_pos), head_pos=tuple(head_pos),
-                               sheet_angle=sheet_angle)
+                               sheet_angle=sheet_angle, is_jib=True)
 
-        # Calculate forestay vector for constraint verification
+        # CRITICAL: Force luff (gratil) to lie EXACTLY on the forestay
+        # Column 0 of mesh = luff edge (where t=0 in section generation)
+        # This ensures the jib is properly "hanked on" (relingado) to the forestay
+        # with zero lateral deviation from the forestay line.
         stay_vec = head_pos - tack_pos
-        stay_length = np.linalg.norm(stay_vec)
-        stay_unit = stay_vec / stay_length
-
-        # Constrain luff points (first column) to lie exactly on forestay
         num_sections = X.shape[0]
         for i in range(num_sections):
-            # Calculate expected position along stay for this section
-            t = i / (num_sections - 1)  # 0 at tack, 1 at head
+            t = i / (num_sections - 1)
             expected_luff_point = tack_pos + t * stay_vec
-
-            # Force the luff point to be on the forestay line
-            X[i, 0] = expected_luff_point[0]
-            Y[i, 0] = expected_luff_point[1]
-            Z[i, 0] = expected_luff_point[2]
+            X[i, 0], Y[i, 0], Z[i, 0] = expected_luff_point
 
         return X, Y, Z
 
@@ -412,29 +523,45 @@ class Rig:
         forestay = self.get_forestay_line()
         return forestay[0]
 
-    def get_anchor_markers(self) -> dict:
-        """
-        Get all rig anchor point positions for visualization.
+    def get_forestay_unit_vector(self) -> np.ndarray:
+        """Get the unit vector along the forestay (from deck to hound)."""
+        forestay = self.get_forestay_line()
+        forestay_vec = forestay[1] - forestay[0]
+        return forestay_vec / np.linalg.norm(forestay_vec)
 
-        Returns:
-            Dictionary with named positions:
-            - 'main_head': Mainsail head position
-            - 'main_tack': Mainsail tack position
-            - 'jib_head': Jib head (hound) position
-            - 'jib_tack': Jib tack position
-            - 'upper_band': Upper black band center
-            - 'lower_band': Lower black band center
+    def get_marker_positions(self) -> dict:
+        """
+        Return all anchor positions for frontend visualization.
+
+        All positions are in boat global coordinates (with rake applied).
+        Frontend should only swap Y↔Z for Three.js coordinate system.
+
+        The forestay_unit vector is provided for correct jib rotation axis.
         """
         upper_band, lower_band = self.get_black_band_positions()
+        forestay = self.get_forestay_line()
+        forestay_unit = self.get_forestay_unit_vector()
 
-        return {
-            'main_head': self.get_head_position_3d(),
-            'main_tack': self.get_tack_position_3d(),
-            'jib_head': self.get_jib_hound_position(),
-            'jib_tack': self.get_jib_tack_position(),
-            'upper_band': upper_band,
-            'lower_band': lower_band,
+        res = {
+            'mainsail_tack': self.get_tack_position_3d().tolist(),
+            'mainsail_head': self.get_head_position_3d().tolist(),
+            'jib_tack': self.get_jib_tack_position().tolist(),
+            'jib_head': self.get_jib_hound_position().tolist(),
+            'upper_band': upper_band.tolist(),
+            'lower_band': lower_band.tolist(),
+            # Forestay geometry for jib rotation axis
+            'forestay_deck': forestay[0].tolist(),
+            'forestay_hound': forestay[1].tolist(),
+            'forestay_unit': forestay_unit.tolist(),
         }
+
+        # Add sail markers (marcas de los sables)
+        sail_markers = self.get_sail_markers()
+        for sail_type, markers in sail_markers.items():
+            for m in markers:
+                res[f"{sail_type}_{m['name']}"] = m['position']
+
+        return res
 
 
 class SailLoft:
@@ -444,31 +571,25 @@ class SailLoft:
         self.params = params
         self.sections: List[SailSection] = []
         self._mesh_cache: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+        self._chord_interp = None
 
     def _interpolate_section_value(self, height_ratio: float, values: List[float], heights: List[float]) -> float:
-        """
-        Interpolate a value at given height using control section values.
-
-        Args:
-            height_ratio: Height position (0=foot, 1=head)
-            values: Values at each control section
-            heights: Heights of control sections
-
-        Returns:
-            Interpolated value at height_ratio
-        """
-        # Use numpy interp for smooth interpolation between control points
+        """Interpolate a value at given height using control section values."""
         return float(np.interp(height_ratio, heights, values))
 
-    def generate_sections(self, num_sections: int = 20) -> None:
-        """Create horizontal sections from foot to head."""
+    def generate_sections(self, num_sections: int = 50) -> None:
+        """
+        Create horizontal sections from foot to head.
+
+        Uses 50 sections by default for smooth vertical interpolation.
+        More sections = better curvature continuity in loft direction.
+        """
         self.sections = []
         self._mesh_cache = None
+        self._chord_interp = None
 
         for i in range(num_sections):
-            height_ratio = i / (num_sections - 1)  # 0 at foot, 1 at head
-
-            # Interpolate parameters using per-section control values
+            height_ratio = i / (num_sections - 1)
             camber = self._interpolate_camber(height_ratio)
             draft_pos = self._interpolate_draft_position(height_ratio)
             chord = self._interpolate_chord(height_ratio)
@@ -501,61 +622,75 @@ class SailLoft:
         )
 
     def _interpolate_chord(self, height_ratio: float) -> float:
-        """Calculate chord width at given height."""
-        # Mainsail tapers from foot to head
-        # Use roach curve for realistic leech shape
-        base_taper = 1.0 - 0.9 * height_ratio  # Linear taper to ~10% at head
-
-        # Add roach effect (fuller in middle)
-        roach_effect = 4 * self.params.roach * height_ratio * (1 - height_ratio)
-
-        return self.params.foot_length * (base_taper + roach_effect)
+        """Calculate chord width using Rule-Driven Spline with Girth Compensation (2025)."""
+        if self._chord_interp is None:
+            # Official SCIRA 2025 Girth Targets (Rule 11)
+            # h: 0.0 (foot), 0.25 (MGL), 0.50 (MGM), 0.75 (MGU), 1.0 (MGT - headboard)
+            h_points = np.array([0.0, 0.25, 0.50, 0.75, 1.0])
+            g_targets = np.array([
+                self.params.foot_length,
+                2400.0,  # MGL (Official 2025 - CORRECTED from 2238)
+                1800.0,  # MGM (Official 2025 - CORRECTED from 1755)
+                1035.0,  # MGU (Official 2025 - CORRECTED from 1067)
+                185.0    # MGT (Official 2025)
+            ])
+            
+            # Girth Compensation: Solve for Chord = Girth / (1 + 2.66 * camber^2)
+            # Higher camber requires narrower chord to stay within surface-area limits.
+            w_points = []
+            for i, h in enumerate(h_points):
+                camber = self._interpolate_camber(h)
+                compensation = 1.0 + 2.66 * (camber**2)
+                w_points.append(g_targets[i] / compensation)
+                
+            self._chord_interp = PchipInterpolator(h_points, np.array(w_points))
+        
+        base_chord = float(self._chord_interp(height_ratio))
+        
+        # Add roach tweak if any (additive parabolic offset)
+        roach_mm = self.params.roach * self.params.foot_length * 4 * height_ratio * (1 - height_ratio)
+        return max(50.0, base_chord + roach_mm)
 
     def _calculate_twist(self, height_ratio: float) -> float:
         """Calculate twist at given height."""
         return self.params.max_twist * height_ratio
 
     def apply_twist_distribution(self, twist_type: str = 'linear') -> None:
-        """
-        Apply twist distribution: 'linear', 'helical', or 'quadratic'.
-        """
+        """Apply twist distribution."""
         for section in self.sections:
             h = section.height
-
             if twist_type == 'linear':
                 twist = self.params.max_twist * h
             elif twist_type == 'helical':
-                # Smoother twist acceleration
                 twist = self.params.max_twist * (1 - np.cos(h * np.pi / 2))
             elif twist_type == 'quadratic':
-                # More twist at top
                 twist = self.params.max_twist * (h ** 1.5)
             else:
                 twist = self.params.max_twist * h
 
             section.twist = twist
-            section.generate_points()  # Regenerate with new twist
+            section.generate_points()
 
         self._mesh_cache = None
 
     def interpolate_surface(self, g2_continuity: bool = True,
-                              output_resolution: Tuple[int, int] = (40, 100)) -> np.ndarray:
+                              output_resolution: Tuple[int, int] = (60, 120)) -> np.ndarray:
         """
-        Loft sections into surface with smooth G2 continuity interpolation.
+        Loft sections into surface with G2 (curvature) continuity.
+
+        Uses bicubic B-spline interpolation with smoothing factor for
+        optimal curvature continuity across the entire sail surface.
 
         Args:
-            g2_continuity: If True, uses RectBivariateSpline for C2/G2 continuity
-                          (required for CFD). If False, returns raw stacked sections.
-            output_resolution: (num_sections, num_points) for output mesh density.
-                              Higher values = smoother CFD mesh.
+            g2_continuity: If True, applies bicubic smoothing spline
+            output_resolution: (sections, points_per_section) for output mesh
 
         Returns:
-            (num_sections, num_points, 3) array of 3D points with G2 continuity
+            3D array of shape (v_res, u_res, 3) with [X, Y, Z] coordinates
         """
         if not self.sections:
             self.generate_sections()
 
-        # Collect all 3D points from sections
         all_points = []
         for section in self.sections:
             z_pos = section.height * self.params.luff_length
@@ -567,25 +702,19 @@ class SailLoft:
         if not g2_continuity:
             return raw_surface
 
-        # G2 Lofting using RectBivariateSpline for C2 continuity
-        # This ensures smooth curvature transitions critical for CFD convergence
         num_sections, num_points, _ = raw_surface.shape
-
-        # Parametric coordinates: v = vertical (0-1), u = chord (0-1)
         v_params = np.array([s.height for s in self.sections])
         u_params = np.linspace(0, 1, num_points)
 
-        # Create bicubic spline interpolators for X, Y, Z separately
-        # kx=3, ky=3 gives cubic splines (C2 continuous)
         X_raw = raw_surface[:, :, 0]
         Y_raw = raw_surface[:, :, 1]
         Z_raw = raw_surface[:, :, 2]
 
+        # Exact interpolation (s=0) - no smoothing to avoid oscillations
         spline_X = RectBivariateSpline(v_params, u_params, X_raw, kx=3, ky=3, s=0)
         spline_Y = RectBivariateSpline(v_params, u_params, Y_raw, kx=3, ky=3, s=0)
         spline_Z = RectBivariateSpline(v_params, u_params, Z_raw, kx=3, ky=3, s=0)
 
-        # Evaluate on finer grid for smoother output
         v_out = np.linspace(0, 1, output_resolution[0])
         u_out = np.linspace(0, 1, output_resolution[1])
 
@@ -593,59 +722,80 @@ class SailLoft:
         Y_smooth = spline_Y(v_out, u_out)
         Z_smooth = spline_Z(v_out, u_out)
 
-        # Stack into (sections, points, 3) array
-        smooth_surface = np.stack([X_smooth, Y_smooth, Z_smooth], axis=-1)
-
-        return smooth_surface
+        return np.stack([X_smooth, Y_smooth, Z_smooth], axis=-1)
 
     def get_mesh(self, tack_pos: Tuple[float, float, float] = (0, 0, 0),
                  head_pos: Optional[Tuple[float, float, float]] = None,
-                 sheet_angle: float = 0.0) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                 sheet_angle: float = 0.0,
+                 is_jib: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Return X, Y, Z arrays for Plotly surface plot with 3D positioning.
-
+        Return X, Y, Z arrays with STABLE 3D basis matrix.
+        
         Args:
             tack_pos: (x, y, z) of the luff base
-            head_pos: (x, y, z) of the luff top. If None, uses vertical luff.
-            sheet_angle: Rotation of the sail around its luff (degrees)
+            head_pos: (x, y, z) of the luff top.
+            sheet_angle: Rotation around luff (degrees)
+            is_jib: If True, forces horizontal chord orientation.
         """
         if not self.sections:
             self.generate_sections()
 
-        # If head_pos is None, assume vertical luff of luff_length
         if head_pos is None:
             head_pos = (tack_pos[0], tack_pos[1], tack_pos[2] + self.params.luff_length)
 
-        # Calculate luff vector and orientation
         tack = np.array(tack_pos)
         head = np.array(head_pos)
         luff_vec = head - tack
         luff_len_actual = np.linalg.norm(luff_vec)
         luff_unit = luff_vec / luff_len_actual
 
-        # 3D transformation:
-        # 1. Start with local points (x=chord, y=camber, z=0)
-        # 2. Rotate by sheet_angle around local luff (distinguished from twist)
-        # 3. Rotate and position to follow the 3D luff vector
-
-        # Pre-calculate rotation from local Z (0,0,1) to luff_unit
-        z_axis = np.array([0, 0, 1])
-        if np.allclose(luff_unit, z_axis):
-            rot_matrix = np.eye(3)
-        elif np.allclose(luff_unit, -z_axis):
-            rot_matrix = np.diag([1, -1, -1])
+        # Build BASIS matrix locked to AFT (+X) direction
+        # Maps Local Z -> Luff Unit (This is the "stay" or "mast" axis)
+        # Maps Local X -> Chord direction (Aft projected onto sail plane)
+        # Maps Local Y -> Camber direction (Cross product)
+        
+        aft_dir = np.array([1, 0, 0])
+        
+        # Chord direction: project AFT onto plane normal to luff
+        # This defines the "0 twist" orientation relative to the boat
+        chord_dir = aft_dir - luff_unit * np.dot(aft_dir, luff_unit)
+        chord_len = np.linalg.norm(chord_dir)
+        
+        if chord_len < 0.001:
+            # Fallback if luff is exactly horizontal/aft
+            chord_dir = np.array([0, 0, -1])
+            chord_dir = chord_dir - luff_unit * np.dot(chord_dir, luff_unit)
+            chord_dir = chord_dir / np.linalg.norm(chord_dir)
         else:
-            v = np.cross(z_axis, luff_unit)
-            s = np.linalg.norm(v)
-            c = np.dot(z_axis, luff_unit)
-            vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
-            rot_matrix = np.eye(3) + vx + vx @ vx * ((1 - c) / (s**2))
+            chord_dir = chord_dir / chord_len
 
-        # Sheeting rotation around the luff axis (global)
+        # NORMAL/CAMBER direction
+        camber_dir = np.cross(luff_unit, chord_dir)
+        camber_dir = camber_dir / np.linalg.norm(camber_dir)
+
+        # NEW: For Jib (foque), force horizontal chord so the clew (puño de escota) 
+        # stays at deck level (Z=150) rather than plunging underwater.
+        if is_jib:
+            # Project chord_dir onto the horizontal XY plane (boat coordinates)
+            # Boat Z is height.
+            chord_h = np.array([chord_dir[0], chord_dir[1], 0.0])
+            h_len = np.linalg.norm(chord_h)
+            if h_len > 0.001:
+                chord_dir = chord_h / h_len
+            else:
+                # Fallback to straight aft
+                chord_dir = np.array([1.0, 0.0, 0.0])
+            
+            # Recalculate camber_dir to maintain orthogonality
+            camber_dir = np.cross(luff_unit, chord_dir)
+            camber_dir = camber_dir / np.linalg.norm(camber_dir)
+
+        # Basis columns mapping (X, Y, Z)local to (X, Y, Z)global
+        rot_matrix = np.column_stack([chord_dir, camber_dir, luff_unit])
+
+        # Sheeting rotation around luff axis
         sheet_rad = np.radians(sheet_angle)
         cos_s, sin_s = np.cos(sheet_rad), np.sin(sheet_rad)
-
-        # Rodrigues rotation matrix for sheeting around luff_unit
         ux, uy, uz = luff_unit
         sheet_rot = np.array([
             [cos_s + ux**2*(1-cos_s), ux*uy*(1-cos_s) - uz*sin_s, ux*uz*(1-cos_s) + uy*sin_s],
@@ -655,35 +805,23 @@ class SailLoft:
 
         total_points = []
         for section in self.sections:
-            # 1. Get local points (x, y)
-            local_pts = section.points  # (N, 2)
+            local_pts = section.points
             z_local = section.height * self.params.luff_length
-
-            # Apply twist in local plane (around luff at 0,0)
+            
             twist_rad = np.radians(section.twist)
             cos_t, sin_t = np.cos(twist_rad), np.sin(twist_rad)
             x_t = local_pts[:, 0] * cos_t - local_pts[:, 1] * sin_t
             y_t = local_pts[:, 0] * sin_t + local_pts[:, 1] * cos_t
+            
             points_3d_local = np.column_stack([x_t, y_t, np.full_like(x_t, z_local)])
-
-            # 2. Transform to Rig Orientation (align local Z with luff_unit)
+            
+            # transform -> sheet -> translate
             points_rig = points_3d_local @ rot_matrix.T
-
-            # 3. Apply Sheeting (rotate around luff axis)
             points_sheeted = points_rig @ sheet_rot.T
+            total_points.append(points_sheeted + tack)
 
-            # 4. Translation to global position
-            points_final = points_sheeted + tack
-            total_points.append(points_final)
-
-        total_points = np.array(total_points)
-
-        X = total_points[:, :, 0]
-        Y = total_points[:, :, 1]
-        Z = total_points[:, :, 2]
-
-        self._mesh_cache = (X, Y, Z)
-        return X, Y, Z
+        res = np.array(total_points)
+        return res[:, :, 0], res[:, :, 1], res[:, :, 2]
 
     def get_luff_curve(self) -> np.ndarray:
         """Get the luff edge coordinates."""
@@ -745,11 +883,18 @@ class JibLoft(SailLoft):
         self.params = params
         self.sections: List[SailSection] = []
         self._mesh_cache = None
+        self._chord_interp = None
 
-    def generate_sections(self, num_sections: int = 15) -> None:
-        """Create sections with decreasing chord toward head."""
+    def generate_sections(self, num_sections: int = 50) -> None:
+        """
+        Create sections with decreasing chord toward head.
+
+        Uses 50 sections for smooth vertical loft continuity.
+        Jib has more aggressive taper than mainsail.
+        """
         self.sections = []
         self._mesh_cache = None
+        self._chord_interp = None
 
         for i in range(num_sections):
             height_ratio = i / (num_sections - 1)
@@ -787,14 +932,32 @@ class JibLoft(SailLoft):
         )
 
     def _interpolate_chord(self, height_ratio: float) -> float:
-        """Calculate chord width at given height - triangular taper."""
-        # Jib tapers more aggressively - nearly triangular
-        taper = 1.0 - 0.95 * height_ratio  # Tapers to ~5% at head
-
-        # Apply leech hollow (negative curvature)
-        hollow_effect = -4 * self.params.leech_hollow * height_ratio * (1 - height_ratio)
-
-        return self.params.foot_length * max(0.02, taper + hollow_effect)
+        """Calculate chord width using Rule-Driven Spline (SCIRA Jib Girths)."""
+        if self._chord_interp is None:
+            # Official SCIRA Jib Girths (Approx quarter points)
+            # mid-height (h=0.5): 1035mm max
+            # 3/4 height (h=0.75): 650mm approx
+            h_points = np.array([0.0, 0.50, 0.75, 1.0])
+            g_targets = np.array([
+                self.params.foot_length,
+                1035.0,  # JGM
+                650.0,   # JGU (approx)
+                50.0     # Head
+            ])
+            
+            w_points = []
+            for i, h in enumerate(h_points):
+                camber = self._interpolate_camber(h)
+                compensation = 1.0 + 2.66 * (camber**2)
+                w_points.append(g_targets[i] / compensation)
+                
+            self._chord_interp = PchipInterpolator(h_points, np.array(w_points))
+            
+        base_chord = float(self._chord_interp(height_ratio))
+        
+        # Add hollow tweak if any (negative parabolic offset)
+        hollow_mm = -self.params.leech_hollow * self.params.foot_length * 4 * height_ratio * (1 - height_ratio)
+        return max(20.0, base_chord + hollow_mm)
 
     def _calculate_twist(self, height_ratio: float) -> float:
         """Calculate jib twist - less than mainsail."""

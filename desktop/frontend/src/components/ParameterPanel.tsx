@@ -1,6 +1,6 @@
 import { useSailStore } from '../stores/sailStore';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 interface SliderProps {
   label: string;
@@ -37,9 +37,8 @@ function Slider({ label, value, min, max, step, unit = '', maxAllowed, onChange 
         step={step}
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        className={`w-full h-1 rounded-lg appearance-none cursor-pointer ${
-          isOverLimit ? 'bg-red-900' : 'bg-slate-700'
-        }`}
+        className={`w-full h-1 rounded-lg appearance-none cursor-pointer ${isOverLimit ? 'bg-red-900' : 'bg-slate-700'
+          }`}
         style={{
           background: isOverLimit
             ? 'linear-gradient(to right, #ef4444, #dc2626)'
@@ -64,11 +63,10 @@ function NumericInput({ label, value, min, max, step, unit = '', maxAllowed, onC
           step={step}
           value={value}
           onChange={(e) => onChange(parseFloat(e.target.value) || min)}
-          className={`w-20 px-2 py-1 text-xs text-right font-mono rounded border ${
-            isOverLimit
-              ? 'bg-red-900/30 border-red-700 text-red-300'
-              : 'bg-slate-800 border-slate-700 text-slate-200'
-          }`}
+          className={`w-20 px-2 py-1 text-xs text-right font-mono rounded border ${isOverLimit
+            ? 'bg-red-900/30 border-red-700 text-red-300'
+            : 'bg-slate-800 border-slate-700 text-slate-200'
+            }`}
         />
         <span className="text-xs text-slate-500 w-8">{unit}</span>
       </div>
@@ -77,8 +75,99 @@ function NumericInput({ label, value, min, max, step, unit = '', maxAllowed, onC
 }
 
 export function ParameterPanel() {
-  const { mainsail, jib, selectedSail, twistDistribution, sciraConstants, setMainsail, setJib, setSelectedSail, setTwistDistribution } = useSailStore();
+  const { mainsail, jib, rig, selectedSail, twistDistribution, sciraConstants, mainsailMesh, jibMesh, setMainsail, setJib, setSelectedSail, setTwistDistribution } = useSailStore();
   const { updateMainsail, updateJib } = useWebSocket();
+  const [isExporting, setIsExporting] = useState<'mainsail' | 'jib' | 'both' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const API_BASE = 'http://localhost:8765/api';
+
+  const exportSailSTEP = async (sailType: 'mainsail' | 'jib') => {
+    const mesh = sailType === 'mainsail' ? mainsailMesh : jibMesh;
+    if (!mesh?.sail_id) {
+      setExportError(`No hay geometria de ${sailType === 'mainsail' ? 'mayor' : 'foque'} generada`);
+      return;
+    }
+
+    setIsExporting(sailType);
+    setExportError(null);
+
+    try {
+      const response = await fetch(`${API_BASE}/export/sail/step/${mesh.sail_id}`, {
+        method: 'POST',
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.detail || 'Export failed');
+      }
+
+      // Download the file
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${sailType}_snipe.step`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setIsExporting(null);
+    }
+  };
+
+  const exportBothSailsSTEP = async () => {
+    if (!mainsailMesh?.sail_id || !jibMesh?.sail_id) {
+      setExportError('Se necesitan ambas velas generadas para exportar juntas');
+      return;
+    }
+
+    setIsExporting('both');
+    setExportError(null);
+
+    try {
+      // Build query params with rig positioning info
+      const params = new URLSearchParams({
+        main_sheet_angle: useSailStore.getState().mainsailSheetAngle.toString(),
+        jib_sheet_angle: useSailStore.getState().jibSheetAngle.toString(),
+        lower_band_height: rig.lower_band_height.toString(),
+        mast_vertical_offset: mainsail.mast_vertical_offset.toString(),
+        forestay_deck_x: rig.forestay_deck_point[0].toString(),
+        forestay_deck_y: rig.forestay_deck_point[1].toString(),
+        forestay_deck_z: rig.forestay_deck_point[2].toString(),
+        forestay_mast_height: rig.forestay_mast_height.toString(),
+        mast_rake: rig.mast_rake.toString(),
+      });
+
+      const response = await fetch(
+        `${API_BASE}/export/sails/positioned/${mainsailMesh.sail_id}/${jibMesh.sail_id}?${params}`,
+        { method: 'POST' }
+      );
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.detail || 'Export failed');
+      }
+
+      // Download the file
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'snipe_sails_positioned.step';
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setIsExporting(null);
+    }
+  };
 
   // Trigger updates when parameters change - update both sails independently
   useEffect(() => {
@@ -97,11 +186,10 @@ export function ParameterPanel() {
           <button
             key={sail}
             onClick={() => setSelectedSail(sail)}
-            className={`flex-1 px-3 py-2 text-xs font-medium transition-colors ${
-              selectedSail === sail
-                ? 'bg-blue-600 text-white'
-                : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
-            }`}
+            className={`flex-1 px-3 py-2 text-xs font-medium transition-colors ${selectedSail === sail
+              ? 'bg-blue-600 text-white'
+              : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+              }`}
           >
             {sail.charAt(0).toUpperCase() + sail.slice(1)}
           </button>
@@ -119,18 +207,34 @@ export function ParameterPanel() {
               <NumericInput
                 label="Luff Length"
                 value={mainsail.luff_length}
-                min={5000}
-                max={6477}
+                min={4500}
+                max={5112}
                 step={1}
                 unit="mm"
                 maxAllowed={sciraConstants?.MAIN_LUFF_MAX}
                 onChange={(v) => setMainsail({ luff_length: v })}
               />
+              {/* Vertical offset (Holgura) control */}
+              <div className="mt-3 p-2 bg-amber-900/20 border border-amber-800/40 rounded">
+                <Slider
+                  label="Holgura (Vertical Offset)"
+                  value={mainsail.mast_vertical_offset}
+                  min={0}
+                  max={500}
+                  step={10}
+                  unit="mm"
+                  maxAllowed={sciraConstants ? sciraConstants.MAST_BAND_GAP_MAX - mainsail.luff_length : undefined}
+                  onChange={(v) => setMainsail({ mast_vertical_offset: v })}
+                />
+                <div className="text-[10px] text-amber-400/80 mt-1">
+                  Distancia del tack sobre la banda inferior
+                </div>
+              </div>
               <NumericInput
                 label="Foot Length"
                 value={mainsail.foot_length}
                 min={2000}
-                max={2743}
+                max={2559}
                 step={1}
                 unit="mm"
                 maxAllowed={sciraConstants?.MAIN_FOOT_MAX}
@@ -139,8 +243,8 @@ export function ParameterPanel() {
               <NumericInput
                 label="Leech Length"
                 value={mainsail.leech_length}
-                min={6000}
-                max={7010}
+                min={5000}
+                max={5900}
                 step={1}
                 unit="mm"
                 maxAllowed={sciraConstants?.MAIN_LEECH_MAX}
@@ -183,11 +287,10 @@ export function ParameterPanel() {
                   <button
                     key={type}
                     onClick={() => setTwistDistribution(type)}
-                    className={`flex-1 px-2 py-1.5 text-xs rounded transition-colors ${
-                      twistDistribution === type
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
-                    }`}
+                    className={`flex-1 px-2 py-1.5 text-xs rounded transition-colors ${twistDistribution === type
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
+                      }`}
                   >
                     {type.charAt(0).toUpperCase() + type.slice(1)}
                   </button>
@@ -473,6 +576,83 @@ export function ParameterPanel() {
             <p className="text-xs">• Sheeting Angles</p>
           </div>
         )}
+
+        {/* Export Section - Always visible */}
+        <div className="mt-6 pt-6 border-t border-slate-700">
+          <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider mb-3">
+            Export STEP (CFD)
+          </h3>
+          <p className="text-xs text-slate-500 mb-3">
+            Exporta las velas en formato STEP para CFD
+          </p>
+
+          <div className="space-y-2">
+            {/* Individual sail exports */}
+            <div className="flex gap-2">
+              <button
+                onClick={() => exportSailSTEP('mainsail')}
+                disabled={isExporting !== null || !mainsailMesh?.sail_id}
+                className={`flex-1 px-2 py-2 text-xs font-medium rounded transition-colors flex items-center justify-center gap-1 ${mainsailMesh?.sail_id
+                  ? 'bg-slate-700 hover:bg-slate-600 text-white'
+                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  } ${isExporting === 'mainsail' ? 'opacity-50' : ''}`}
+              >
+                {isExporting === 'mainsail' ? (
+                  <span className="animate-spin">⏳</span>
+                ) : (
+                  'Mayor'
+                )}
+              </button>
+
+              <button
+                onClick={() => exportSailSTEP('jib')}
+                disabled={isExporting !== null || !jibMesh?.sail_id}
+                className={`flex-1 px-2 py-2 text-xs font-medium rounded transition-colors flex items-center justify-center gap-1 ${jibMesh?.sail_id
+                  ? 'bg-slate-700 hover:bg-slate-600 text-white'
+                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                  } ${isExporting === 'jib' ? 'opacity-50' : ''}`}
+              >
+                {isExporting === 'jib' ? (
+                  <span className="animate-spin">⏳</span>
+                ) : (
+                  'Foque'
+                )}
+              </button>
+            </div>
+
+            {/* Both sails positioned export */}
+            <button
+              onClick={exportBothSailsSTEP}
+              disabled={isExporting !== null || !mainsailMesh?.sail_id || !jibMesh?.sail_id}
+              className={`w-full px-3 py-2.5 text-xs font-medium rounded transition-colors flex items-center justify-center gap-2 ${mainsailMesh?.sail_id && jibMesh?.sail_id
+                ? 'bg-green-600 hover:bg-green-700 text-white'
+                : 'bg-slate-700 text-slate-500 cursor-not-allowed'
+                } ${isExporting === 'both' ? 'opacity-50' : ''}`}
+            >
+              {isExporting === 'both' ? (
+                <>
+                  <span className="animate-spin">⏳</span>
+                  Exportando...
+                </>
+              ) : (
+                <>Ambas velas posicionadas (.step)</>
+              )}
+            </button>
+            <p className="text-[10px] text-slate-500 text-center">
+              Exporta Mayor + Foque con su colocacion espacial
+            </p>
+          </div>
+
+          {exportError && (
+            <div className="mt-2 p-2 bg-red-900/30 border border-red-700 rounded text-xs text-red-300">
+              {exportError}
+            </div>
+          )}
+
+          <p className="mt-3 text-[10px] text-slate-600">
+            Requiere CadQuery instalado en el servidor
+          </p>
+        </div>
       </div>
     </div>
   );

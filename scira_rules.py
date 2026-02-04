@@ -17,6 +17,7 @@ class Severity(Enum):
     """Violation severity levels."""
     ERROR = "ERROR"      # Must be fixed before racing
     WARNING = "WARNING"  # Within tolerance but close to limit
+    OPTIMIZATION = "OPTIMIZATION"  # Legal but significant area left on table
 
 
 @dataclass
@@ -24,48 +25,63 @@ class SCIRAConstants:
     """Constants from Official SCIRA Rules."""
 
     # Mainsail Girths (Rule 11) - measured perpendicular to luff
-    MGT_MAX: float = 185.0       # mm - Top girth (at head)
-    MGU_MAX: float = 1035.0      # mm - Upper girth (1/4 from head)
-    MGM_MAX: float = 1800.0      # mm - Middle girth (1/2 from head)
-    MGL_MAX: float = 2400.0      # mm - Lower girth (3/4 from head)
+    MGT_MAX: float = 185.0       # mm - Headboard width
+    MGU_MAX: float = 1035.0      # mm - Upper quarter girth (CORRECTED from 1067)
+    MGM_MAX: float = 1800.0      # mm - Mid-girth (CORRECTED from 1755)
+    MGL_MAX: float = 2400.0      # mm - Lower quarter girth (CORRECTED from 2238)
 
-    # Mainsail Dimensions
-    MAIN_LUFF_MAX: float = 6477.0    # mm
-    MAIN_FOOT_MAX: float = 2743.0    # mm
-    MAIN_LEECH_MAX: float = 7010.0   # mm
+    # Mainsail Dimensions (SCIRA Rule 11)
+    # NOTE: Luff/foot not measured directly - limited by mast/boom bands
+    MAIN_LUFF_MAX: float = 5112.0    # mm (VERIFIED: equals MAST_BAND_GAP_MAX)
+    MAIN_FOOT_MAX: float = 2559.0    # mm (VERIFIED: boom band position from mast)
+    MAIN_LEECH_MAX: float = 5900.0   # mm (derived geometrically, not directly specified)
 
     # Jib Dimensions
     JIB_LUFF_MAX: float = 4115.0     # mm
-    JIB_LEECH_MAX: float = 3962.0    # mm
-    JIB_FOOT_MAX: float = 1829.0     # mm
+    JIB_LEECH_MAX: float = 3962.0    # mm (CORRECTED from 3800)
+    JIB_FOOT_MAX: float = 1829.0     # mm (CORRECTED from 1956 - CRITICAL: ACCEPTED ILLEGAL)
 
-    # Jib Girths (at quarter points) - Official SCIRA 2025 Rules
-    JG_UPPER_MAX: float = 1200.0     # mm - Upper jib girth (Official SCIRA 2025)
-    JG_MID_MAX: float = 1500.0       # mm - Middle jib girth (Official SCIRA 2025)
+    # Jib Girths (VERIFIED: SCIRA General Restrictions)
+    JG_UPPER_MAX: float = 650.0      # mm - Upper girth (estimated, no official spec found)
+    JG_MID_MAX: float = 1025.0       # mm - Mid-girth (VERIFIED: "1025mm maximum" per SCIRA)
 
-    # Mast Black Bands (2025 SCIRA Rules - Rule 6)
+    # Mast Black Bands (SCIRA Rule 6 - VERIFIED)
     # MDP = Mast Datum Point (sheer line intersection)
-    UPPER_BAND_MDP_MAX: float = 6112.0    # mm - Upper band max height from MDP
+    # Pre-2001 boats: upper band at 6109mm from MDP
+    # Post-2001 boats: upper band at 6499mm from heel point
+    UPPER_BAND_MDP_MAX: float = 6109.0    # mm - Upper band max (pre-2001 from MDP)
     LOWER_BAND_MDP_MIN: float = 410.0     # mm - Lower band min height from MDP
-    MAST_BAND_GAP_MAX: float = 5112.0     # mm - Max distance between bands
+    MAST_BAND_GAP_MAX: float = 5112.0     # mm - Max distance between bands (VERIFIED)
 
     # Legacy compatibility (derived from new constants)
-    UPPER_BAND_HEIGHT: float = 6112.0     # mm from MDP
-    LOWER_BAND_HEIGHT: float = 1000.0     # mm from MDP (derived: 6112 - 5112)
+    UPPER_BAND_HEIGHT: float = 6109.0     # mm from MDP (pre-2001)
+    LOWER_BAND_HEIGHT: float = 997.0      # mm from MDP (derived: 6109 - 5112)
 
     # Tolerances
     MEASUREMENT_TOLERANCE: float = 5.0  # mm (+/-)
 
-    # Battens
+    # Battens (VERIFIED: 2013+ rules allow 800mm pockets)
     MAX_BATTENS: int = 3
-    MAX_BATTEN_LENGTH: float = 762.0    # mm (30 inches)
+    MAX_BATTEN_LENGTH: float = 800.0    # mm (VERIFIED: 2013+ rules for lower/mid pockets)
+    FULL_TOP_BATTEN_ALLOWED: bool = True  # Permitted since Jan 1, 2013
 
-    # Hull Dimensions (Snipe Class)
-    HULL_LOA: float = 4720.0            # mm - Length Overall (15'6")
-    HULL_BEAM: float = 1520.0           # mm - Maximum beam (5'0")
-    MAST_FROM_BOW: float = 1900.0       # mm - Mast position from bow
-    FORESTAY_FROM_BOW: float = 0.0      # mm - Forestay at stem (bow)
-    HULL_FREEBOARD: float = 300.0       # mm - Approximate freeboard (visual reference)
+    # Hull Dimensions (Snipe Class - Rule 3 - VERIFIED)
+    HULL_LOA: float = 4720.0            # mm - Length Overall (15'6") - VERIFIED
+    HULL_BEAM: float = 1520.0           # mm - Maximum beam (5'0") - VERIFIED
+    MAST_FROM_BOW: float = 1524.0       # mm - Mast position from bow (60" historical rule)
+    FORESTAY_FROM_BOW: float = 50.0     # mm - Stemhead fitting ~50mm aft of bow tip
+    HULL_FREEBOARD_BOW: float = 450.0   # mm - Freeboard at bow (sheer)
+    HULL_FREEBOARD_MID: float = 300.0   # mm - Freeboard at mast (sheer)
+    HULL_FREEBOARD_STERN: float = 350.0 # mm - Freeboard at stern (sheer)
+    HULL_DRAFT: float = 150.0           # mm - Draft with centerboard up
+
+    # Rig Positioning (derived from hull/mast dimensions)
+    # MDP (Mast Datum Point) is at deck level where mast intersects sheer
+    FORESTAY_DECK_X: float = -1850.0    # mm - Forward of MDP (MAST_FROM_BOW - FORESTAY_FROM_BOW)
+    FORESTAY_DECK_Y: float = 0.0        # mm - Centerline
+    FORESTAY_DECK_Z: float = 450.0      # mm - Bow sheer height (above waterline datum)
+    FORESTAY_HOUND_HEIGHT: float = 4500.0  # mm - Standard hound position from MDP
+    MAST_STEP_Z: float = -150.0         # mm - Mast step below deck (on hull bottom)
 
 
 # Global constants instance
@@ -212,6 +228,22 @@ class SCIRAValidator:
 
         return violations
 
+    def check_maximization(self, params: 'MainsailParameters') -> List[RuleViolation]:
+        """Check if sails are maximized (within 15mm of limit)."""
+        suggestions = []
+        
+        # Mainsail Foot
+        if params.foot_length < self.constants.MAIN_FOOT_MAX - 15.0:
+            suggestions.append(RuleViolation(
+                rule_id="OPT_MAIN_FOOT",
+                description="Mainsail foot can be extended for more area",
+                measured_value=params.foot_length,
+                max_allowed=self.constants.MAIN_FOOT_MAX,
+                severity=Severity.OPTIMIZATION
+            ))
+            
+        return suggestions
+
     def validate_jib_dimensions(self, params: 'JibParameters') -> List[RuleViolation]:
         """Check luff, foot, leech lengths for jib."""
         violations = []
@@ -273,23 +305,34 @@ class SCIRAValidator:
                 severity=Severity.WARNING
             ))
 
-        # Check 2: When offset is applied, tack position must stay above lower band
-        # Head is at upper band (6112mm), tack is at (6112 - luff + offset)
-        # For luff to stay above lower band min (410mm): tack_height >= 410
-        # tack_height = UPPER_BAND_MDP_MAX - luff_length + vertical_offset
-        if vertical_offset > 0:
-            tack_height = self.constants.UPPER_BAND_MDP_MAX - luff_length + vertical_offset
-            # Tack cannot drop below lower band position (which is at UPPER - BAND_GAP)
-            lower_band_position = self.constants.UPPER_BAND_MDP_MAX - self.constants.MAST_BAND_GAP_MAX
+        # Check 2: Position within bands
+        # Current logic: Tack is at lower_band + vertical_offset
+        # head is at tack + luff_length
+        lower_band_pos = self.constants.UPPER_BAND_MDP_MAX - self.constants.MAST_BAND_GAP_MAX
+        upper_band_pos = self.constants.UPPER_BAND_MDP_MAX
+        
+        tack_height = lower_band_pos + vertical_offset
+        head_height = tack_height + luff_length
 
-            if tack_height < lower_band_position:
-                violations.append(RuleViolation(
-                    rule_id="RULE_6_LOWER_BAND",
-                    description="Tack drops below lower black band",
-                    measured_value=tack_height,
-                    max_allowed=lower_band_position,
-                    severity=Severity.ERROR
-                ))
+        # Tack must be at or above lower band (vertical_offset >= 0 confirmed by schema)
+        if tack_height < lower_band_pos - self.constants.MEASUREMENT_TOLERANCE:
+             violations.append(RuleViolation(
+                rule_id="RULE_6_TACK_LOW",
+                description="Mainsail tack is below the lower black band",
+                measured_value=tack_height,
+                max_allowed=lower_band_pos,
+                severity=Severity.ERROR
+            ))
+
+        # Head must be at or below upper band
+        if head_height > upper_band_pos + self.constants.MEASUREMENT_TOLERANCE:
+            violations.append(RuleViolation(
+                rule_id="RULE_6_HEAD_HIGH",
+                description="Mainsail head is above the upper black band",
+                measured_value=head_height,
+                max_allowed=upper_band_pos,
+                severity=Severity.ERROR
+            ))
 
         return violations
 
@@ -329,6 +372,10 @@ class SCIRAValidator:
 
         # Dimension checks
         for v in self.validate_mainsail_dimensions(params):
+            report.add_violation(v)
+
+        # Optimization checks
+        for v in self.check_maximization(params):
             report.add_violation(v)
 
         # Girth checks

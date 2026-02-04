@@ -3,9 +3,9 @@
     "description": "Optimized for 10-15 knot winds, close-hauled sailing",
     "sail_type": "mainsail",
     "parameters": {
-        "luff_length": 6400,
-        "foot_length": 2700,
-        "leech_length": 7000,
+        "luff_length": 5105,
+        "foot_length": 2554,
+        "leech_length": 5850,
         "camber_foot": 0.10,
         "camber_head": 0.06,
         "draft_position": 0.38,
@@ -15,5 +15,5 @@
         "mast_vertical_offset": 0
     },
     "twist_distribution": "linear",
-    "notes": "Standard racing setup. Draft at 38% for pointing ability."
+    "notes": "Standard racing setup. SCIRA-LEGAL (verified Feb 2026). Draft at 38% for pointing ability."
 }

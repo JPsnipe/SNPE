@@ -9,12 +9,8 @@ import os
 from typing import Tuple, Optional, List
 import numpy as np
 
-try:
-    import cadquery as cq
-    from cadquery import exporters
-    CADQUERY_AVAILABLE = True
-except ImportError:
-    CADQUERY_AVAILABLE = False
+# CadQuery is imported lazily inside the classes to avoid startup hangs on Windows
+CADQUERY_AVAILABLE = True # Assume available, will check on first use
 
 from snipe_geometry import SailLoft, JibLoft, MainsailParameters, JibParameters, Rig, RigParameters
 
@@ -24,8 +20,107 @@ class ExportError(Exception):
     pass
 
 
+class SailExporterWithTrim:
+    """Export sail geometry with trim/sheet angle applied."""
+
+    def __init__(self, sail: SailLoft, sheet_angle: float = 0.0,
+                 is_jib: bool = False, rig_params: RigParameters = None):
+        self.sail = sail
+        self.sheet_angle = sheet_angle
+        self.is_jib = is_jib
+        self.rig_params = rig_params or RigParameters()
+        self._check_cadquery()
+
+    def _check_cadquery(self) -> None:
+        """Verify CadQuery is available."""
+        global CADQUERY_AVAILABLE
+        try:
+            import cadquery as cq
+        except ImportError:
+            CADQUERY_AVAILABLE = False
+            raise ExportError(
+                "CadQuery is not installed. Please install with: "
+                "pip install cadquery"
+            )
+
+    def _get_positioned_mesh(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Get mesh with correct position and trim applied."""
+        rig = Rig(self.rig_params, mainsail=self.sail if not self.is_jib else None,
+                  jib=self.sail if self.is_jib else None)
+        # Apply sheet_angle directly without negation - coordinate systems are now aligned
+        return rig.transform_sail_to_global(self.sail, is_jib=self.is_jib,
+                                             sheet_angle=self.sheet_angle)
+
+    def _get_section_points(self) -> List[List['cq.Vector']]:
+        """Get section points as 3D Vectors for CAD fidelity."""
+        X, Y, Z = self._get_positioned_mesh()
+        sections = []
+        for i in range(X.shape[0]):
+            import cadquery as cq
+            points = [cq.Vector(float(X[i, j]), float(Y[i, j]), float(Z[i, j]))
+                     for j in range(X.shape[1])]
+            sections.append(points)
+        return sections
+
+    def to_step(self, filepath: str, include_thickness: bool = False,
+                thickness: float = 0.5) -> None:
+        """Export to STEP format with trim applied."""
+        if not CADQUERY_AVAILABLE:
+            raise ExportError("CadQuery required for STEP export")
+
+        if not filepath.lower().endswith(('.step', '.stp')):
+            filepath += '.step'
+
+        import cadquery as cq
+        sections = self._get_section_points()
+
+        try:
+            wires = []
+            for section_pts in sections:
+                # Use 3D splines to preserve shape
+                edge = cq.Edge.makeSpline(section_pts)
+                wire = cq.Wire.assembleEdges([edge])
+                wires.append(wire)
+
+            # ruled=True avoids end caps
+            loft = cq.Solid.makeLoft(wires, ruled=True)
+            cq.exporters.export(cq.Workplane("XY").add(loft), filepath)
+
+        except Exception as e:
+            raise ExportError(f"STEP export failed: {str(e)}")
+
+    def to_stl(self, filepath: str, resolution: str = 'high',
+               tolerance: float = 0.1) -> None:
+        """Export to STL format with trim applied."""
+        if not CADQUERY_AVAILABLE:
+            raise ExportError("CadQuery required for STL export")
+
+        if not filepath.lower().endswith('.stl'):
+            filepath += '.stl'
+
+        resolution_map = {'low': 1.0, 'medium': 0.5, 'high': 0.1}
+        tol = resolution_map.get(resolution, tolerance)
+
+        import cadquery as cq
+        sections = self._get_section_points()
+
+        try:
+            wires = []
+            for section_pts in sections:
+                edge = cq.Edge.makeSpline(section_pts)
+                wire = cq.Wire.assembleEdges([edge])
+                wires.append(wire)
+
+            loft = cq.Solid.makeLoft(wires, ruled=True)
+            cq.exporters.export(cq.Workplane("XY").add(loft), filepath,
+                                exportType='STL', tolerance=tol)
+
+        except Exception as e:
+            raise ExportError(f"STL export failed: {str(e)}")
+
+
 class SailExporter:
-    """Export sail geometry to various formats."""
+    """Export sail geometry to various formats (legacy - no trim)."""
 
     def __init__(self, sail: SailLoft):
         self.sail = sail
@@ -33,7 +128,11 @@ class SailExporter:
 
     def _check_cadquery(self) -> None:
         """Verify CadQuery is available."""
-        if not CADQUERY_AVAILABLE:
+        global CADQUERY_AVAILABLE
+        try:
+            import cadquery as cq
+        except ImportError:
+            CADQUERY_AVAILABLE = False
             raise ExportError(
                 "CadQuery is not installed. Please install with: "
                 "pip install cadquery"
@@ -46,6 +145,7 @@ class SailExporter:
         Returns:
             CadQuery Solid lofted through all sail sections with G1 continuity.
         """
+        import cadquery as cq
         X, Y, Z = self.sail.get_mesh()
 
         # Get dimensions
@@ -55,22 +155,24 @@ class SailExporter:
         # Create wires for each section
         wires = []
         for i in range(num_sections):
-            # Extract points for this section as tuples
-            points = [(float(X[i, j]), float(Y[i, j]), float(Z[i, j]))
+            # Extract points for this section as cq.Vector objects
+            points = [cq.Vector(float(X[i, j]), float(Y[i, j]), float(Z[i, j]))
                      for j in range(num_points)]
 
-            # Create B-spline wire through section points
-            wire = cq.Workplane("XY").spline(points).wire()
-            wires.append(wire.val())
+            # Create 3D spline edge
+            edge = cq.Edge.makeSpline(points)
+            wire = cq.Wire.assembleEdges([edge])
+            wires.append(wire)
 
-        # Loft through all section wires to create solid surface
-        # makeLoft creates a smooth surface with tangent continuity (G1)
-        loft_solid = cq.Solid.makeLoft(wires)
+        # Loft through all section wires to create shell surface
+        # Using ruled=True to prevent capping the ends of the sail
+        loft_shell = cq.Solid.makeLoft(wires, ruled=True)
 
-        return loft_solid
+        return loft_shell
 
     def _get_section_points(self) -> List[List[Tuple[float, float, float]]]:
         """Get section points as list of tuples for CadQuery."""
+        import cadquery as cq
         X, Y, Z = self.sail.get_mesh()
         sections = []
 
@@ -99,6 +201,7 @@ class SailExporter:
             filepath += '.step'
 
         # Get mesh data
+        import cadquery as cq
         X, Y, Z = self.sail.get_mesh()
 
         # Create lofted surface using CadQuery
@@ -109,13 +212,13 @@ class SailExporter:
             # Create splines for each section
             wires = []
             for section_pts in sections:
-                # Create a wire from spline through points
-                wire = cq.Workplane("XY").spline(section_pts).wire()
-                wires.append(wire.val())
+                # Create a 3D spline edge
+                edge = cq.Edge.makeSpline([cq.Vector(*p) for p in section_pts])
+                wire = cq.Wire.assembleEdges([edge])
+                wires.append(wire)
 
-            # Loft through all wires
-            result = cq.Workplane("XY").add(wires[0])
-            loft = cq.Solid.makeLoft([w for w in wires])
+            # Loft through all wires as a shell surface
+            loft = cq.Solid.makeLoft(wires, ruled=True)
 
             if include_thickness:
                 # Offset surface to create thickness
@@ -155,15 +258,18 @@ class SailExporter:
         tol = resolution_map.get(resolution, tolerance)
 
         try:
+            import cadquery as cq
             sections = self._get_section_points()
 
             # Build lofted surface
             wires = []
             for section_pts in sections:
-                wire = cq.Workplane("XY").spline(section_pts).wire()
-                wires.append(wire.val())
+                edge = cq.Edge.makeSpline([cq.Vector(*p) for p in section_pts])
+                wire = cq.Wire.assembleEdges([edge])
+                wires.append(wire)
 
-            loft = cq.Solid.makeLoft([w for w in wires])
+            # Loft through all wires as a shell surface
+            loft = cq.Solid.makeLoft(wires, ruled=True)
 
             # Export to STL with specified tolerance
             cq.exporters.export(
@@ -186,14 +292,17 @@ class SailExporter:
             filepath += '.igs'
 
         try:
+            import cadquery as cq
             sections = self._get_section_points()
 
             wires = []
             for section_pts in sections:
-                wire = cq.Workplane("XY").spline(section_pts).wire()
-                wires.append(wire.val())
+                edge = cq.Edge.makeSpline([cq.Vector(*p) for p in section_pts])
+                wire = cq.Wire.assembleEdges([edge])
+                wires.append(wire)
 
-            loft = cq.Solid.makeLoft([w for w in wires])
+            # Loft through all wires as a shell surface
+            loft = cq.Solid.makeLoft(wires, ruled=True)
 
             # Export to IGES
             cq.exporters.export(
@@ -212,6 +321,7 @@ class SailExporter:
         Returns:
             Tuple of (vertices, faces) arrays
         """
+        import cadquery as cq
         X, Y, Z = self.sail.get_mesh()
         num_sections = X.shape[0]
         num_points = X.shape[1]
@@ -239,8 +349,73 @@ class SailExporter:
         return vertices, np.array(faces)
 
 
+class RigExporterWithTrim:
+    """Export complete rig with trim/sheet angles applied."""
+
+    def __init__(self, mainsail: SailLoft, jib: JibLoft, rig: Rig,
+                 main_sheet_angle: float = 0.0, jib_sheet_angle: float = 0.0):
+        self.mainsail = mainsail
+        self.jib = jib
+        self.rig = rig
+        self.main_sheet_angle = main_sheet_angle
+        self.jib_sheet_angle = jib_sheet_angle
+
+    def _mesh_to_loft(self, X: np.ndarray, Y: np.ndarray, Z: np.ndarray) -> 'cq.Solid':
+        """Convert mesh arrays to CadQuery lofted surface (no caps)."""
+        import cadquery as cq
+        if not CADQUERY_AVAILABLE:
+            raise ExportError("CadQuery required")
+
+        sections = []
+        for i in range(X.shape[0]):
+            points = [(float(X[i, j]), float(Y[i, j]), float(Z[i, j]))
+                     for j in range(X.shape[1])]
+            sections.append(points)
+
+        wires = []
+        for section_pts in sections:
+            # Use 3D splines
+            edge = cq.Edge.makeSpline([cq.Vector(*p) for p in section_pts])
+            wire = cq.Wire.assembleEdges([edge])
+            wires.append(wire)
+
+        # ruled=True creates open ruled surface without end caps
+        return cq.Solid.makeLoft(wires, ruled=True)
+
+    def to_step_assembly(self, filepath: str, include_rig_geometry: bool = True) -> None:
+        """Export both sails with trim applied as STEP assembly."""
+        import cadquery as cq
+        if not CADQUERY_AVAILABLE:
+            raise ExportError("CadQuery required for STEP export")
+
+        if not filepath.lower().endswith(('.step', '.stp')):
+            filepath += '.step'
+
+        try:
+            # Use correct sheet angles
+            main_X, main_Y, main_Z = self.rig.transform_sail_to_global(
+                self.mainsail, is_jib=False, sheet_angle=self.main_sheet_angle)
+            jib_X, jib_Y, jib_Z = self.rig.transform_sail_to_global(
+                self.jib, is_jib=True, sheet_angle=self.jib_sheet_angle)
+
+            # Create lofted solids
+            main_loft = self._mesh_to_loft(main_X, main_Y, main_Z)
+            jib_loft = self._mesh_to_loft(jib_X, jib_Y, jib_Z)
+
+            # Combine into assembly
+            assembly = cq.Assembly()
+            assembly.add(cq.Workplane("XY").add(main_loft), name="mainsail")
+            assembly.add(cq.Workplane("XY").add(jib_loft), name="jib")
+
+            # Export assembly
+            assembly.save(filepath)
+
+        except Exception as e:
+            raise ExportError(f"Assembly export failed: {str(e)}")
+
+
 class RigExporter:
-    """Export complete rig (mainsail + jib + rig geometry) as assembly."""
+    """Export complete rig (mainsail + jib + rig geometry) as assembly (legacy - no trim)."""
 
     def __init__(self, mainsail: SailLoft, jib: JibLoft, rig: Optional[Rig] = None):
         self.mainsail = mainsail
@@ -252,6 +427,7 @@ class RigExporter:
         if not CADQUERY_AVAILABLE or self.rig is None:
             raise ExportError("CadQuery and Rig required for mast export")
 
+        import cadquery as cq
         params = self.rig.params
         mast_pts = self.rig.get_mast_centerline(num_points=10)
 
@@ -283,6 +459,7 @@ class RigExporter:
         if not CADQUERY_AVAILABLE or self.rig is None:
             raise ExportError("CadQuery and Rig required for forestay export")
 
+        import cadquery as cq
         forestay = self.rig.get_forestay_line()
         start = tuple(forestay[0])
         end = tuple(forestay[1])
@@ -310,6 +487,7 @@ class RigExporter:
         if not CADQUERY_AVAILABLE or self.rig is None:
             raise ExportError("CadQuery and Rig required for band export")
 
+        import cadquery as cq
         params = self.rig.params
         inner_radius = params.mast_diameter / 2.0
         outer_radius = inner_radius + 5.0  # 5mm thick ring
@@ -342,6 +520,7 @@ class RigExporter:
 
     def _mesh_to_loft(self, X: np.ndarray, Y: np.ndarray, Z: np.ndarray) -> 'cq.Solid':
         """Convert mesh arrays to CadQuery lofted solid."""
+        import cadquery as cq
         if not CADQUERY_AVAILABLE:
             raise ExportError("CadQuery required")
 
@@ -353,10 +532,11 @@ class RigExporter:
 
         wires = []
         for section_pts in sections:
-            wire = cq.Workplane("XY").spline(section_pts).wire()
-            wires.append(wire.val())
-
-        return cq.Solid.makeLoft([w for w in wires])
+            edge = cq.Edge.makeSpline([cq.Vector(*p) for p in section_pts])
+            wire = cq.Wire.assembleEdges([edge])
+            wires.append(wire)
+        # Loft through all wires as a shell surface
+        return cq.Solid.makeLoft(wires, ruled=True)
 
     def to_step_assembly(self, filepath: str,
                          jib_offset: Tuple[float, float, float] = (-800, 0, 0),
@@ -369,6 +549,7 @@ class RigExporter:
             jib_offset: Jib position relative to mainsail (x, y, z) - used if no Rig
             include_rig_geometry: Include mast, forestay, and black bands
         """
+        import cadquery as cq
         if not CADQUERY_AVAILABLE:
             raise ExportError("CadQuery required for STEP export")
 

@@ -29,12 +29,14 @@ def main():
     print("=" * 60)
     print()
 
+    # Run uvicorn server with auto-reload
+    # Watch both the backend and the root directory where snipe_geometry.py lives
+    root_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
     uvicorn.run(
         "api.main:app",
         host="127.0.0.1",
         port=8765,
-        reload=True,
-        reload_dirs=[os.path.dirname(__file__)],
+        reload=False,
         log_level="info",
     )
 

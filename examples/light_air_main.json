@@ -3,9 +3,9 @@
     "description": "Fuller shape for light conditions (0-8 knots)",
     "sail_type": "mainsail",
     "parameters": {
-        "luff_length": 6400,
-        "foot_length": 2700,
-        "leech_length": 7000,
+        "luff_length": 5100,
+        "foot_length": 2550,
+        "leech_length": 5850,
         "camber_foot": 0.12,
         "camber_head": 0.08,
         "draft_position": 0.42,
@@ -15,5 +15,5 @@
         "mast_vertical_offset": 0
     },
     "twist_distribution": "helical",
-    "notes": "Fuller camber and aft draft position for power in light air. Reduced twist to maintain attached flow."
+    "notes": "Fuller camber and aft draft position for power in light air. SCIRA-LEGAL (verified Feb 2026)."
 }

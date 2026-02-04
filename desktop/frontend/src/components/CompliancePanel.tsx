@@ -4,27 +4,37 @@ import type { RuleViolation } from '../types';
 
 function ViolationItem({ violation }: { violation: RuleViolation }) {
   const isError = violation.severity === 'ERROR';
+  const isOptimization = violation.severity === 'OPTIMIZATION';
+
+  let bgClass = 'bg-yellow-900/30 border border-yellow-800';
+  let titleClass = 'text-yellow-300';
+  let textClass = 'text-yellow-400';
+  let icon = <AlertTriangle className="w-3 h-3 text-yellow-400 mt-0.5 flex-shrink-0" />;
+
+  if (isError) {
+    bgClass = 'bg-red-900/30 border border-red-800';
+    titleClass = 'text-red-300';
+    textClass = 'text-red-400';
+    icon = <AlertCircle className="w-3 h-3 text-red-400 mt-0.5 flex-shrink-0" />;
+  } else if (isOptimization) {
+    bgClass = 'bg-blue-900/30 border border-blue-800';
+    titleClass = 'text-blue-300';
+    textClass = 'text-blue-400';
+    icon = <Info className="w-3 h-3 text-blue-400 mt-0.5 flex-shrink-0" />;
+  }
 
   return (
-    <div
-      className={`p-2 rounded text-xs ${
-        isError ? 'bg-red-900/30 border border-red-800' : 'bg-yellow-900/30 border border-yellow-800'
-      }`}
-    >
+    <div className={`p-2 rounded text-xs ${bgClass}`}>
       <div className="flex items-start gap-2">
-        {isError ? (
-          <AlertCircle className="w-3 h-3 text-red-400 mt-0.5 flex-shrink-0" />
-        ) : (
-          <AlertTriangle className="w-3 h-3 text-yellow-400 mt-0.5 flex-shrink-0" />
-        )}
+        {icon}
         <div>
-          <div className={`font-medium ${isError ? 'text-red-300' : 'text-yellow-300'}`}>
+          <div className={`font-medium ${titleClass}`}>
             {violation.rule_id}
           </div>
           <div className="text-slate-400 mt-0.5">{violation.description}</div>
           <div className="text-slate-500 mt-1 font-mono">
             {violation.measured_value.toFixed(1)}mm / {violation.max_allowed.toFixed(1)}mm
-            <span className={`ml-2 ${isError ? 'text-red-400' : 'text-yellow-400'}`}>
+            <span className={`ml-2 ${textClass}`}>
               ({violation.margin > 0 ? '+' : ''}{violation.margin.toFixed(1)}mm)
             </span>
           </div>
@@ -91,17 +101,19 @@ export function CompliancePanel() {
     ...(jibValidation?.violations ?? []),
   ];
 
-  const allWarnings = [
+  const allRawWarnings = [
     ...(mainsailValidation?.warnings ?? []),
     ...(jibValidation?.warnings ?? []),
   ];
 
+  const strictWarnings = allRawWarnings.filter(w => w.severity === 'WARNING');
+  const optimizations = allRawWarnings.filter(w => w.severity === 'OPTIMIZATION');
+
   return (
     <div className="h-full bg-slate-900 border-t border-slate-800 flex flex-col">
       {/* Status Bar */}
-      <div className={`px-4 py-2 flex items-center justify-between ${
-        overallLegal ? 'bg-green-900/30' : 'bg-red-900/30'
-      }`}>
+      <div className={`px-4 py-2 flex items-center justify-between ${overallLegal ? 'bg-green-900/30' : 'bg-red-900/30'
+        }`}>
         <div className="flex items-center gap-2">
           {overallLegal ? (
             <CheckCircle className="w-4 h-4 text-green-400" />
@@ -184,13 +196,27 @@ export function CompliancePanel() {
         )}
 
         {/* Warnings */}
-        {allWarnings.length > 0 && (
+        {strictWarnings.length > 0 && (
           <div className="mt-4">
             <h3 className="text-xs font-semibold text-yellow-300 uppercase tracking-wider mb-2">
-              Warnings ({allWarnings.length})
+              Warnings ({strictWarnings.length})
             </h3>
             <div className="space-y-2">
-              {allWarnings.map((v, i) => (
+              {strictWarnings.map((v, i) => (
+                <ViolationItem key={i} violation={v} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Optimizations */}
+        {optimizations.length > 0 && (
+          <div className="mt-4">
+            <h3 className="text-xs font-semibold text-blue-300 uppercase tracking-wider mb-2">
+              Optimization Tips ({optimizations.length})
+            </h3>
+            <div className="space-y-2">
+              {optimizations.map((v, i) => (
                 <ViolationItem key={i} violation={v} />
               ))}
             </div>
@@ -198,7 +224,7 @@ export function CompliancePanel() {
         )}
 
         {/* Info */}
-        {allViolations.length === 0 && allWarnings.length === 0 && (
+        {allViolations.length === 0 && strictWarnings.length === 0 && optimizations.length === 0 && (
           <div className="mt-4 p-3 bg-slate-800 rounded flex items-start gap-2">
             <Info className="w-4 h-4 text-blue-400 mt-0.5 flex-shrink-0" />
             <div className="text-xs text-slate-400">
